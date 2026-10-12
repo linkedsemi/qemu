@@ -360,7 +360,13 @@ _syscall3(int, sys_sched_getaffinity, pid_t, pid, unsigned int, len,
 #define __NR_sys_sched_setaffinity __NR_sched_setaffinity
 _syscall3(int, sys_sched_setaffinity, pid_t, pid, unsigned int, len,
           unsigned long *, user_mask_ptr);
-/* sched_attr is not defined in glibc */
+/*
+ * sched_attr was traditionally not defined by glibc, so provide it here.
+ * Recent glibc versions (>= 2.43) pull in <linux/sched/types.h>, which
+ * defines both struct sched_attr and SCHED_ATTR_SIZE_VER0.  Guard the
+ * definition so we don't clash with the system headers.
+ */
+#ifndef SCHED_ATTR_SIZE_VER0
 struct sched_attr {
     uint32_t size;
     uint32_t sched_policy;
@@ -373,6 +379,7 @@ struct sched_attr {
     uint32_t sched_util_min;
     uint32_t sched_util_max;
 };
+#endif /* !SCHED_ATTR_SIZE_VER0 */
 #define __NR_sys_sched_getattr __NR_sched_getattr
 _syscall4(int, sys_sched_getattr, pid_t, pid, struct sched_attr *, attr,
           unsigned int, size, unsigned int, flags);

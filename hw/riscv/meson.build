@@ -15,6 +15,7 @@ riscv_ss.add(when: 'CONFIG_RISCV_SMARTL', if_true: files('smartl.c'))
 riscv_ss.add(when: 'CONFIG_RISCV_SMARTM', if_true: files('smartm.c'))
 riscv_ss.add(when: 'CONFIG_RISCV_SMARTH', if_true: files('smarth.c'))
 riscv_ss.add(when: 'CONFIG_RISCV_XIAOHUI', if_true: files('xiaohui.c'))
+riscv_ss.add(when: 'CONFIG_RISCV_LINKEDSEMI_C', if_true: files('linkedsemi_c.c'))
 riscv_ss.add(when: 'CONFIG_THEAD_PMU', if_true: files('thead_pmu.c'))
 if csky_dynsoc
     riscv_ss.add(files('dynsoc.c'))

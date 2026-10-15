@@ -170,6 +170,13 @@ config RISCV_XIAOHUI
     select RISCV_IMSIC
     select SIFIVE_TEST
 
+config RISCV_LINKEDSEMI_C
+    bool
+    select CSKY_UART
+    select RISCV_ACLINT
+    select SIFIVE_PLIC
+    select SIFIVE_TEST
+
 config CBQRI_EXAMPLE_SOC
     bool
     select RISCV_CBQRI

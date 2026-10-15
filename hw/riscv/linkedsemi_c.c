@@ -1,0 +1,420 @@
+/*
+ * RISCV inkedsemi_c System emulation.
+ *
+ * Copyright (c) 2026 Linkedsemi. All rights reserved.
+ *
+ * This library is free software; you can redistribute it and/or
+ * modify it under the terms of the GNU Lesser General Public
+ * License as published by the Free Software Foundation; either
+ * version 2 of the License, or (at your option) any later version.
+ *
+ * This library is distributed in the hope that it will be useful,
+ * but WITHOUT ANY WARRANTY; without even the implied warranty of
+ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the GNU
+ * Lesser General Public License for more details.
+ *
+ * You should have received a copy of the GNU Lesser General Public
+ * License along with this library; if not, see <http://www.gnu.org/licenses/>.
+ */
+
+#include "qemu/osdep.h"
+#include "qemu/units.h"
+#include "qapi/error.h"
+#include "qemu/guest-random.h"
+#include "target/riscv/cpu.h"
+#include "hw/sysbus.h"
+#include "sysemu/sysemu.h"
+#include "hw/boards.h"
+#include "hw/loader.h"
+#include "exec/address-spaces.h"
+#include "qemu/error-report.h"
+#include "hw/riscv/riscv_hart.h"
+#include "hw/intc/sifive_plic.h"
+#include "hw/misc/sifive_test.h"
+#include "hw/intc/riscv_aclint.h"
+#include "hw/char/csky_uart.h"
+#include "hw/riscv/boot.h"
+#include "hw/riscv/numa.h"
+#include "hw/riscv/linkedsemi_c.h"
+#include "sysemu/device_tree.h"
+
+#define HI_CELL(cell)  ((uint64_t)cell >> 32)
+#define LOW_CELL(cell) ((uint64_t)cell & UINT32_MAX)
+
+enum {
+    LINKEDSEMI_C_PLIC_NUM_SOURCES = 1023,
+    LINKEDSEMI_C_PLIC_NUM_PRIORITIES = 32,
+    LINKEDSEMI_C_PLIC_PRIORITY_BASE = 0x0,
+    LINKEDSEMI_C_PLIC_PENDING_BASE = 0x1000,
+    LINKEDSEMI_C_PLIC_ENABLE_BASE = 0x2000,
+    LINKEDSEMI_C_PLIC_ENABLE_STRIDE = 0x80,
+    LINKEDSEMI_C_PLIC_CONTEXT_BASE = 0x200000,
+    LINKEDSEMI_C_PLIC_CONTEXT_STRIDE = 0x1000,
+};
+
+#define LS_DRAM_ADDR      0x00c0000000UL
+#define LS_FW_ADDR        LS_DRAM_ADDR
+#define LS_KERNEL_ADDR    (LS_FW_ADDR + 0x00400000UL)
+#define ROOTFS_ADDR       (LS_FW_ADDR + 0x04000000UL)
+#define LS_FDT_ADDR       (LS_KERNEL_ADDR - 0x00100000UL)
+#define LS_ZSB_ADDR       (LS_KERNEL_ADDR - 0x00008000UL)
+#define LS_FLAG_ADDR      (LS_KERNEL_ADDR - 0x100UL)
+
+typedef struct RISCVLinkedsemiCState {
+    /*< private >*/
+    MachineState parent;
+
+    /*< public >*/
+    RISCVHartArrayState soc;
+    int fdt_size;
+} RISCVLinkedsemiCState;
+
+#define TYPE_LINKEDSEMI_C_MACHINE MACHINE_TYPE_NAME("linkedsemi_c")
+DECLARE_INSTANCE_CHECKER(RISCVLinkedsemiCState, RISCV_LINKEDSEMI_C_MACHINE,
+                         TYPE_LINKEDSEMI_C_MACHINE)
+
+const MemMapEntry linkedsemi_c_memmap[] = {
+    [LINKEDSEMI_C_SRAM]         = { 0x0000000000,    1 * MiB },
+    [LINKEDSEMI_C_DRAM]         = { LS_DRAM_ADDR,    0 },
+    [LINKEDSEMI_C_PLIC]         = { 0x4000000000,    64 * MiB },
+    [LINKEDSEMI_C_CLINT]        = { 0x4004000000,    64 * KiB },
+    [LINKEDSEMI_C_UART12]       = { 0x009600e000,    4 * KiB },
+    /*
+    [LINKEDSEMI_C_SDHCI]        = { 0x0092000000,    16 * KiB },
+    [LINKEDSEMI_C_FWSPI]        = { 0x0061000000,    4 * KiB },
+    [LINKEDSEMI_C_AHB_DMA]      = { 0x0001200000,    16 * KiB },
+    [LINKEDSEMI_C_AXI_DMA]      = { 0x0065100000,    16 * KiB },
+    [LINKEDSEMI_C_MBOX0]        = { 0x00b0800000,    64 * KiB },
+    [LINKEDSEMI_C_VUART0]       = { 0x00b0000100,    256 },
+    [LINKEDSEMI_C_KCS]          = { 0x00b0000200,    256 },
+    [LINKEDSEMI_C_CPU0_SYSCON]  = { 0x0001300000,    4 * KiB },
+    [LINKEDSEMI_C_CPU1_SYSCON]  = { 0x0060500000,    4 * KiB },
+    [LINKEDSEMI_C_PIPE_SYSCON]  = { 0x0090928000,    4 * KiB },
+    [LINKEDSEMI_C_PCIE0_EP]     = { 0x0090000000,    4 * KiB },
+    */
+    /* Using the simulation2 for exit qemu */
+    [LINKEDSEMI_C_TEST]         = { 0x004c000000,    4 * KiB },};
+
+static void *create_fdt(RISCVLinkedsemiCState *s,
+                        const struct MemMapEntry *mmap,
+                        uint64_t mem_size, const char *cmdline)
+{
+    void *fdt;
+    int cpu;
+    uint32_t *cells;
+    char *nodename;
+    uint32_t plic_phandle, phandle = 1;
+    MachineState *mc = MACHINE(s);
+    bool is_32_bit = riscv_is_32bit(&s->soc);
+    uint32_t *intc_phandles = g_new0(uint32_t, s->soc.num_harts);
+    uint8_t rng_seed[32];
+    static const char * const clint_compat[2] = {
+        "sifive,clint0", "riscv,clint0"
+    };
+
+    fdt = mc->fdt = create_device_tree(&s->fdt_size);
+    if (!fdt) {
+        error_report("create_device_tree() failed");
+        exit(1);
+    }
+
+    qemu_fdt_setprop_cell(fdt, "/", "#size-cells", 0x2);
+    qemu_fdt_setprop_cell(fdt, "/", "#address-cells", 0x2);
+    qemu_fdt_setprop_string(fdt, "/", "compatible", "linkedsemi,linkedsemi_c");
+
+    qemu_fdt_add_subnode(fdt, "/soc");
+    qemu_fdt_setprop(fdt, "/soc", "ranges", NULL, 0);
+    qemu_fdt_setprop_string(fdt, "/soc", "compatible", "simple-bus");
+    qemu_fdt_setprop_cell(fdt, "/soc", "#size-cells", 0x2);
+    qemu_fdt_setprop_cell(fdt, "/soc", "#address-cells", 0x2);
+
+    nodename = g_strdup_printf("/memory@%lx",
+                               (long)mmap[LINKEDSEMI_C_DRAM].base);
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           mmap[LINKEDSEMI_C_DRAM].base >> 32,
+                           mmap[LINKEDSEMI_C_DRAM].base,
+                           mem_size >> 32,
+                           mem_size);
+    qemu_fdt_setprop_string(fdt, nodename, "device_type", "memory");
+    g_free(nodename);
+
+    /* cpus node */
+    qemu_fdt_add_subnode(fdt, "/cpus");
+    qemu_fdt_setprop_cell(fdt, "/cpus", "timebase-frequency",
+                          RISCV_ACLINT_DEFAULT_TIMEBASE_FREQ);
+    qemu_fdt_setprop_cell(fdt, "/cpus", "#size-cells", 0x0);
+    qemu_fdt_setprop_cell(fdt, "/cpus", "#address-cells", 0x1);
+
+    for (cpu = s->soc.num_harts - 1; cpu >= 0; cpu--) {
+        RISCVCPU *cpu_ptr = &s->soc.harts[cpu];
+        int intc_phandle = phandle++;
+        char *intc = g_strdup_printf("/cpus/cpu@%d/interrupt-controller", cpu);
+        char *isa = riscv_isa_string(&s->soc.harts[cpu]);
+        intc_phandles[cpu] = intc_phandle;
+
+        nodename = g_strdup_printf("/cpus/cpu@%d", cpu);
+        qemu_fdt_add_subnode(fdt, nodename);
+
+        /* Auto-detect MMU type from CPU configuration */
+        if (cpu_ptr->cfg.satp_mode.supported != 0) {
+            uint8_t satp_mode_max =
+                satp_mode_max_from_map(cpu_ptr->cfg.satp_mode.map);
+            g_autofree char *sv_name = g_strdup_printf("riscv,%s",
+                satp_mode_str(satp_mode_max, is_32_bit));
+            qemu_fdt_setprop_string(fdt, nodename, "mmu-type", sv_name);
+        } else {
+            qemu_fdt_setprop_string(fdt, nodename, "mmu-type", "riscv,sv39");
+        }
+
+        qemu_fdt_setprop_string(fdt, nodename, "riscv,isa", isa);
+
+        if (cpu_ptr->cfg.ext_zicbom) {
+            qemu_fdt_setprop_cell(fdt, nodename, "riscv,cbom-block-size",
+                                  cpu_ptr->cfg.cbom_blocksize);
+        }
+        if (cpu_ptr->cfg.ext_zicboz) {
+            qemu_fdt_setprop_cell(fdt, nodename, "riscv,cboz-block-size",
+                                  cpu_ptr->cfg.cboz_blocksize);
+        }
+        if (cpu_ptr->cfg.ext_zicbop) {
+            qemu_fdt_setprop_cell(fdt, nodename, "riscv,cbop-block-size",
+                                  cpu_ptr->cfg.cbop_blocksize);
+        }
+
+        qemu_fdt_setprop_string(fdt, nodename, "compatible", "riscv");
+        qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+        qemu_fdt_setprop_cell(fdt, nodename, "reg", cpu);
+        qemu_fdt_setprop_string(fdt, nodename, "device_type", "cpu");
+        qemu_fdt_add_subnode(fdt, intc);
+        qemu_fdt_setprop_string(fdt, intc, "compatible", "riscv,cpu-intc");
+        qemu_fdt_setprop(fdt, intc, "interrupt-controller", NULL, 0);
+        qemu_fdt_setprop_cell(fdt, intc, "#interrupt-cells", 1);
+        qemu_fdt_setprop_cell(fdt, intc, "phandle", intc_phandle);
+        g_free(intc);
+        g_free(nodename);
+    }
+
+    plic_phandle = 0;
+    plic_phandle = ++phandle;
+    cells = g_new0(uint32_t, s->soc.num_harts * 4);
+    for (cpu = 0; cpu < s->soc.num_harts; cpu++) {
+        cells[cpu * 4 + 0] = cpu_to_be32(intc_phandles[cpu]);
+        cells[cpu * 4 + 1] = cpu_to_be32(IRQ_M_EXT);
+        cells[cpu * 4 + 2] = cpu_to_be32(intc_phandles[cpu]);
+        cells[cpu * 4 + 3] = cpu_to_be32(IRQ_S_EXT);
+    }
+    nodename = g_strdup_printf("/soc/interrupt-controller@%lx",
+                                (long)mmap[LINKEDSEMI_C_PLIC].base);
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 2);
+    qemu_fdt_setprop_cell(fdt, nodename, "#interrupt-cells", 1);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "riscv,plic0");
+    qemu_fdt_setprop(fdt, nodename, "interrupt-controller", NULL, 0);
+    qemu_fdt_setprop(fdt, nodename, "interrupts-extended", cells,
+                        s->soc.num_harts * sizeof(uint32_t) * 4);
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                            HI_CELL(mmap[LINKEDSEMI_C_PLIC].base),
+                            LOW_CELL(mmap[LINKEDSEMI_C_PLIC].base),
+                            HI_CELL(mmap[LINKEDSEMI_C_PLIC].size),
+                            LOW_CELL(mmap[LINKEDSEMI_C_PLIC].size));
+    qemu_fdt_setprop_string(fdt, nodename, "reg-names", "control");
+    qemu_fdt_setprop_cell(fdt, nodename, "riscv,max-priority",
+                    LINKEDSEMI_C_PLIC_NUM_PRIORITIES);
+    qemu_fdt_setprop_cell(fdt, nodename, "riscv,ndev",
+                    LINKEDSEMI_C_PLIC_NUM_SOURCES);
+    qemu_fdt_setprop_cells(fdt, nodename, "phandle", plic_phandle);
+    plic_phandle = qemu_fdt_get_phandle(fdt, nodename);
+    g_free(nodename);
+
+
+    /* CLINT */
+    for (cpu = 0; cpu < s->soc.num_harts; cpu++) {
+        cells[cpu * 4 + 0] = cpu_to_be32(intc_phandles[cpu]);
+        cells[cpu * 4 + 1] = cpu_to_be32(IRQ_M_SOFT);
+        cells[cpu * 4 + 2] = cpu_to_be32(intc_phandles[cpu]);
+        cells[cpu * 4 + 3] = cpu_to_be32(IRQ_M_TIMER);
+    }
+    nodename = g_strdup_printf("/soc/clint@%lx",
+                               (long)mmap[LINKEDSEMI_C_CLINT].base);
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string_array(fdt, nodename, "compatible",
+                                  (char **)&clint_compat,
+                                  ARRAY_SIZE(clint_compat));
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_CLINT].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_CLINT].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_CLINT].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_CLINT].size));
+    qemu_fdt_setprop(fdt, nodename, "interrupts-extended",
+                     cells, s->soc.num_harts * sizeof(uint32_t) * 4);
+    g_free(cells);
+    g_free(nodename);
+
+    nodename = g_strdup_printf("/soc/serial@%lx",
+                               (long)mmap[LINKEDSEMI_C_UART12].base);
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible",
+                            "snps,dw-apb-uart");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_UART12].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_UART12].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_UART12].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_UART12].size));
+    qemu_fdt_add_subnode(fdt, "/chosen");
+    qemu_fdt_setprop_string(fdt, "/chosen", "stdout-path", nodename);
+    if (cmdline && *cmdline) {
+        qemu_fdt_setprop_string(fdt, "/chosen", "bootargs", cmdline);
+    }
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", 0x14);
+    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 0x2255100);
+    qemu_fdt_setprop_cells(fdt, nodename, "clocks", 0x3);
+    qemu_fdt_setprop_string(fdt, nodename, "clock-names", "baudclk");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg-shift", 0x2);
+    qemu_fdt_setprop_cells(fdt, nodename, "reg-io-width", 0x4);
+    g_free(nodename);
+
+    /* Add rng-seed to /chosen */
+    qemu_guest_getrandom_nofail(rng_seed, sizeof(rng_seed));
+    qemu_fdt_setprop(fdt, "/chosen", "rng-seed", rng_seed, sizeof(rng_seed));
+
+    g_free(intc_phandles);
+    return fdt;
+}
+
+static void linkedsemi_c_init(MachineState *machine)
+{
+    qemu_irq irqs[128];
+    RISCVLinkedsemiCState *s = RISCV_LINKEDSEMI_C_MACHINE(machine);
+    MemoryRegion *system_memory = get_system_memory();
+    MemoryRegion *sram = g_new(MemoryRegion, 1);
+    char *plic_hart_config;
+    int i;
+    unsigned int smp_cpus = machine->smp.cpus;
+
+    uint64_t kernel_entry = 0;
+
+    /* Initialize SOC */
+    object_initialize_child(OBJECT(machine), "soc", &s->soc,
+                            TYPE_RISCV_HART_ARRAY);
+    object_property_set_str(OBJECT(&s->soc), "cpu-type", machine->cpu_type,
+                            &error_abort);
+    object_property_set_int(OBJECT(&s->soc),  "num-harts", smp_cpus,
+                            &error_abort);
+
+    object_property_set_uint(OBJECT(&s->soc), "resetvec",
+                                 linkedsemi_c_memmap[LINKEDSEMI_C_SRAM].base,
+                                 &error_abort);
+    sysbus_realize(SYS_BUS_DEVICE(&s->soc), &error_abort);
+    s->soc.harts[0].env.elf_start = kernel_entry;
+
+    /* Register SRAM */
+    memory_region_init_ram(sram, NULL, "linkedsemi_c.sram",
+                           linkedsemi_c_memmap[LINKEDSEMI_C_SRAM].size,
+                           &error_fatal);
+    memory_region_add_subregion(system_memory,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_SRAM].base,
+                                sram);
+
+    /* Register DRAM */
+    memory_region_add_subregion(system_memory,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_DRAM].base,
+                                machine->ram);
+
+    /* Create interrupt controller based on aia_type */
+    DeviceState *plic;
+    plic_hart_config = riscv_plic_hart_config_string(smp_cpus);
+    plic = sifive_plic_create(linkedsemi_c_memmap[LINKEDSEMI_C_PLIC].base,
+        plic_hart_config, smp_cpus, 0,
+        LINKEDSEMI_C_PLIC_NUM_SOURCES,
+        LINKEDSEMI_C_PLIC_NUM_PRIORITIES,
+        LINKEDSEMI_C_PLIC_PRIORITY_BASE,
+        LINKEDSEMI_C_PLIC_PENDING_BASE,
+        LINKEDSEMI_C_PLIC_ENABLE_BASE,
+        LINKEDSEMI_C_PLIC_ENABLE_STRIDE,
+        LINKEDSEMI_C_PLIC_CONTEXT_BASE,
+        LINKEDSEMI_C_PLIC_CONTEXT_STRIDE,
+        linkedsemi_c_memmap[LINKEDSEMI_C_PLIC].size);
+    g_free(plic_hart_config);
+    for (i = 0; i < 127; i++) {
+        irqs[i] = qdev_get_gpio_in(DEVICE(plic), i);
+    }
+    /* Create ACLINT / CLINT based on aclint_type */
+    riscv_aclint_swi_create(
+        linkedsemi_c_memmap[LINKEDSEMI_C_CLINT].base, 0,
+        smp_cpus, false, 0);
+    riscv_aclint_swi_create(
+        linkedsemi_c_memmap[LINKEDSEMI_C_CLINT].base + 0xC000,
+        0, smp_cpus, true, 0x1000);
+    riscv_aclint_mtimer_create(
+        linkedsemi_c_memmap[LINKEDSEMI_C_CLINT].base + 0x4000,
+        RISCV_ACLINT_DEFAULT_MTIMER_SIZE,
+        0, smp_cpus, RISCV_ACLINT_DEFAULT_MTIMECMP,
+        RISCV_ACLINT_DEFAULT_MTIME,
+        LINKEDSEMI_C_ACLINT_DEFAULT_TIMEBASE_FREQ, true);
+    riscv_aclint_mtimer_create(
+        linkedsemi_c_memmap[LINKEDSEMI_C_CLINT].base + 0xD000,
+        0x3000, 0, smp_cpus, RISCV_ACLINT_DEFAULT_MTIMECMP,
+        UINT32_MAX, LINKEDSEMI_C_ACLINT_DEFAULT_TIMEBASE_FREQ,
+        false);
+
+    csky_uart_create(linkedsemi_c_memmap[LINKEDSEMI_C_UART12].base, irqs[20],
+                    NULL, serial_hd(0));
+
+    sifive_test_create(linkedsemi_c_memmap[LINKEDSEMI_C_TEST].base);
+
+    /* load/create device tree */
+    if (machine->dtb) {
+        machine->fdt = load_device_tree(machine->dtb, &s->fdt_size);
+        if (!machine->fdt) {
+            error_report("load_device_tree() failed");
+            exit(1);
+        }
+    } else {
+        create_fdt(s, linkedsemi_c_memmap, machine->ram_size,
+                    machine->kernel_cmdline);
+    }
+
+    const char *firmware_name = riscv_default_firmware_name(&s->soc);
+
+    (void) riscv_find_and_load_firmware(machine, firmware_name, LS_FW_ADDR, NULL);
+    if (machine->kernel_filename) {
+        kernel_entry = riscv_load_kernel(machine, &s->soc,
+                                            LS_KERNEL_ADDR, true, NULL);
+        s->soc.harts[0].env.elf_start = kernel_entry;
+    }
+    riscv_load_fdt(LS_FDT_ADDR, machine->fdt);
+    riscv_setup_rom_reset_vec(machine, &s->soc,
+                                LS_ZSB_ADDR,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_SRAM].base,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_SRAM].size,
+                                kernel_entry, LS_FDT_ADDR);
+}
+
+
+static void linkedsemi_c_class_init(ObjectClass *oc, void *data)
+{
+    MachineClass *mc = MACHINE_CLASS(oc);
+
+    mc->desc = "RISC-V linkedsemi_c";
+    mc->default_ram_id = "riscv.linkedsemi_c.dram";
+    mc->init = linkedsemi_c_init;
+    mc->max_cpus = 16; /* hardcoded limit in BBL */
+    mc->default_cpu_type = RISCV_CPU_TYPE_NAME("c908v");
+    mc->default_ram_size = 4 * GiB;
+}
+
+static const TypeInfo linkedsemi_c_type = {
+    .name = MACHINE_TYPE_NAME("linkedsemi_c"),
+    .parent = TYPE_MACHINE,
+    .class_init = linkedsemi_c_class_init,
+    .instance_size = sizeof(RISCVLinkedsemiCState)
+};
+
+static void linkedsemi_c_machine_init(void)
+{
+    type_register_static(&linkedsemi_c_type);
+}
+
+type_init(linkedsemi_c_machine_init)

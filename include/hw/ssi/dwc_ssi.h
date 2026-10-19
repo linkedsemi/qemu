@@ -12,7 +12,7 @@
 #ifndef HW_SSI_DWC_SSI_H
 #define HW_SSI_DWC_SSI_H
 
-#include "hw/core/sysbus.h"
+#include "hw/sysbus.h"
 #include "hw/ssi/ssi.h"
 #include "qemu/fifo32.h"
 #include "qom/object.h"

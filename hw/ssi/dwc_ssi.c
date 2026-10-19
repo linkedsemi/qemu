@@ -11,9 +11,9 @@
  */
 
 #include "qemu/osdep.h"
-#include "hw/core/registerfields.h"
-#include "hw/core/qdev-properties.h"
-#include "hw/core/irq.h"
+#include "hw/registerfields.h"
+#include "hw/qdev-properties.h"
+#include "hw/irq.h"
 #include "hw/ssi/dwc_ssi.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -933,7 +933,7 @@ static void dwc_ssi_enter_reset(Object *obj, ResetType type)
     dwc_ssi_update_irq(s);
 }
 
-static void dwc_ssi_hold_reset(Object *obj, ResetType type)
+static void dwc_ssi_hold_reset(Object *obj)
 {
     DwcSsiState *s = DWC_SSI(obj);
     s->active_cs = -1;
@@ -945,7 +945,7 @@ static void dwc_ssi_hold_reset(Object *obj, ResetType type)
     }
 }
 
-static void dwc_ssi_exit_reset(Object *obj, ResetType type)
+static void dwc_ssi_exit_reset(Object *obj)
 {
     DwcSsiState *s = DWC_SSI(obj);
 
@@ -1014,8 +1014,8 @@ static const VMStateDescription vmstate_dwc_ssi = {
     .minimum_version_id = 1,
     .post_load = dwc_ssi_post_load,
     .fields = (const VMStateField[]) {
-        VMSTATE_UINT32_EQUAL(cfg.num_cs, DwcSsiState),
-        VMSTATE_UINT32_EQUAL(cfg.fifo_depth, DwcSsiState),
+        VMSTATE_UINT32_EQUAL(cfg.num_cs, DwcSsiState, 0),
+        VMSTATE_UINT32_EQUAL(cfg.fifo_depth, DwcSsiState, 0),
         VMSTATE_BOOL(cfg.master_mode, DwcSsiState),
         VMSTATE_UINT32_ARRAY(regs, DwcSsiState, DWC_SSI_NUM_REGS),
         VMSTATE_FIFO32(tx_fifo, DwcSsiState),
@@ -1072,13 +1072,13 @@ static void dwc_ssi_finalize(Object *obj)
     g_free(s->cs_lines);
 }
 
-static const Property dwc_ssi_properties[] = {
+static Property dwc_ssi_properties[] = {
     DEFINE_PROP_UINT32("num-cs", DwcSsiState, cfg.num_cs, 1),
     DEFINE_PROP_UINT32("fifo-depth", DwcSsiState, cfg.fifo_depth, 256),
     DEFINE_PROP_BOOL("master-mode", DwcSsiState, cfg.master_mode, true),
 };
 
-static void dwc_ssi_class_init(ObjectClass *klass, const void *data)
+static void dwc_ssi_class_init(ObjectClass *klass, void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     ResettableClass *rc = RESETTABLE_CLASS(klass);

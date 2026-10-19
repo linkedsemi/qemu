@@ -33,6 +33,7 @@
 #include "hw/misc/sifive_test.h"
 #include "hw/intc/riscv_aclint.h"
 #include "hw/char/csky_uart.h"
+#include "hw/net/npcm_gmac.h"
 #include "hw/riscv/boot.h"
 #include "hw/riscv/numa.h"
 #include "hw/riscv/linkedsemi_c.h"
@@ -40,6 +41,8 @@
 
 #define HI_CELL(cell)  ((uint64_t)cell >> 32)
 #define LOW_CELL(cell) ((uint64_t)cell & UINT32_MAX)
+
+#define LINKEDSEMI_C_GMAC_IRQ 101
 
 enum {
     LINKEDSEMI_C_PLIC_NUM_SOURCES = 1023,
@@ -66,6 +69,7 @@ typedef struct RISCVLinkedsemiCState {
 
     /*< public >*/
     RISCVHartArrayState soc;
+    NPCMGMACState gmac;
     int fdt_size;
 } RISCVLinkedsemiCState;
 
@@ -93,7 +97,9 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_PCIE0_EP]     = { 0x0090000000,    4 * KiB },
     */
     /* Using the simulation2 for exit qemu */
-    [LINKEDSEMI_C_TEST]         = { 0x004c000000,    4 * KiB },};
+    [LINKEDSEMI_C_TEST]         = { 0x004c000000,    4 * KiB },
+    [LINKEDSEMI_C_GMAC]         = { 0x0095000000,    16 * KiB },
+};
 
 static void *create_fdt(RISCVLinkedsemiCState *s,
                         const struct MemMapEntry *mmap,
@@ -103,7 +109,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     int cpu;
     uint32_t *cells;
     char *nodename;
-    uint32_t plic_phandle, phandle = 1;
+    uint32_t plic_phandle, phy_phandle, phandle = 1;
     MachineState *mc = MACHINE(s);
     bool is_32_bit = riscv_is_32bit(&s->soc);
     uint32_t *intc_phandles = g_new0(uint32_t, s->soc.num_harts);
@@ -225,6 +231,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                     LINKEDSEMI_C_PLIC_NUM_SOURCES);
     qemu_fdt_setprop_cells(fdt, nodename, "phandle", plic_phandle);
     plic_phandle = qemu_fdt_get_phandle(fdt, nodename);
+    phandle = plic_phandle + 1;
     g_free(nodename);
 
 
@@ -273,6 +280,49 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     qemu_fdt_setprop_string(fdt, nodename, "clock-names", "baudclk");
     qemu_fdt_setprop_cells(fdt, nodename, "reg-shift", 0x2);
     qemu_fdt_setprop_cells(fdt, nodename, "reg-io-width", 0x4);
+    g_free(nodename);
+
+    /* Ethernet / GMAC */
+    phy_phandle = phandle++;
+    nodename = g_strdup_printf("/soc/ethernet@%lx",
+                               (long)mmap[LINKEDSEMI_C_GMAC].base);
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "snps,dwmac");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_GMAC].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_GMAC].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_GMAC].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_GMAC].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupts", LINKEDSEMI_C_GMAC_IRQ);
+    qemu_fdt_setprop_string(fdt, nodename, "interrupt-names", "macirq");
+    qemu_fdt_setprop_string(fdt, nodename, "phy-mode", "rgmii");
+    qemu_fdt_setprop_cell(fdt, nodename, "phy-handle", phy_phandle);
+    qemu_fdt_setprop_cell(fdt, nodename, "rx-fifo-depth", 2048);
+    qemu_fdt_setprop_cell(fdt, nodename, "tx-fifo-depth", 2048);
+    qemu_fdt_setprop_cell(fdt, nodename, "snps,ps-speed", 1000);
+    qemu_fdt_setprop_cell(fdt, nodename, "snps,txpbl", 16);
+    qemu_fdt_setprop_cell(fdt, nodename, "snps,rxpbl", 16);
+    qemu_fdt_setprop(fdt, nodename, "local-mac-address",
+                     s->gmac.conf.macaddr.a,
+                     sizeof(s->gmac.conf.macaddr.a));
+    qemu_fdt_add_subnode(fdt, "/aliases");
+    qemu_fdt_setprop_string(fdt, "/aliases", "ethernet0", nodename);
+    g_free(nodename);
+
+    nodename = g_strdup_printf("/soc/ethernet@%lx/mdio",
+                               (long)mmap[LINKEDSEMI_C_GMAC].base);
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "snps,dwmac-mdio");
+    qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 1);
+    qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
+    g_free(nodename);
+
+    nodename = g_strdup_printf("/soc/ethernet@%lx/mdio/ethernet-phy@0",
+                               (long)mmap[LINKEDSEMI_C_GMAC].base);
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_cell(fdt, nodename, "reg", 0);
+    qemu_fdt_setprop_cell(fdt, nodename, "phandle", phy_phandle);
     g_free(nodename);
 
     /* Add rng-seed to /chosen */
@@ -363,6 +413,16 @@ static void linkedsemi_c_init(MachineState *machine)
                     NULL, serial_hd(0));
 
     sifive_test_create(linkedsemi_c_memmap[LINKEDSEMI_C_TEST].base);
+
+    /* Create the GMAC */
+    object_initialize_child(OBJECT(machine), "gmac", &s->gmac,
+                            TYPE_NPCM_GMAC);
+    qemu_configure_nic_device(DEVICE(&s->gmac), true, NULL);
+    sysbus_realize(SYS_BUS_DEVICE(&s->gmac), &error_abort);
+    sysbus_mmio_map(SYS_BUS_DEVICE(&s->gmac), 0,
+                    linkedsemi_c_memmap[LINKEDSEMI_C_GMAC].base);
+    sysbus_connect_irq(SYS_BUS_DEVICE(&s->gmac), 0,
+                       irqs[LINKEDSEMI_C_GMAC_IRQ]);
 
     /* load/create device tree */
     if (machine->dtb) {

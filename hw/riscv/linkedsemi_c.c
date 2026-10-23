@@ -34,6 +34,9 @@
 #include "hw/intc/riscv_aclint.h"
 #include "hw/char/csky_uart.h"
 #include "hw/net/npcm_gmac.h"
+#include "hw/ssi/dwc_ssi.h"
+#include "hw/or-irq.h"
+#include "sysemu/blockdev.h"
 #include "hw/riscv/boot.h"
 #include "hw/riscv/numa.h"
 #include "hw/riscv/linkedsemi_c.h"
@@ -43,6 +46,7 @@
 #define LOW_CELL(cell) ((uint64_t)cell & UINT32_MAX)
 
 #define LINKEDSEMI_C_GMAC_IRQ 101
+#define LINKEDSEMI_C_FWSPI_IRQ 44
 
 enum {
     LINKEDSEMI_C_PLIC_NUM_SOURCES = 1023,
@@ -83,9 +87,9 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_PLIC]         = { 0x4000000000,    64 * MiB },
     [LINKEDSEMI_C_CLINT]        = { 0x4004000000,    64 * KiB },
     [LINKEDSEMI_C_UART12]       = { 0x009600e000,    4 * KiB },
+    [LINKEDSEMI_C_FWSPI]        = { 0x0061000000,    4 * KiB },
     /*
     [LINKEDSEMI_C_SDHCI]        = { 0x0092000000,    16 * KiB },
-    [LINKEDSEMI_C_FWSPI]        = { 0x0061000000,    4 * KiB },
     [LINKEDSEMI_C_AHB_DMA]      = { 0x0001200000,    16 * KiB },
     [LINKEDSEMI_C_AXI_DMA]      = { 0x0065100000,    16 * KiB },
     [LINKEDSEMI_C_MBOX0]        = { 0x00b0800000,    64 * KiB },
@@ -110,6 +114,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     uint32_t *cells;
     char *nodename;
     uint32_t plic_phandle, phy_phandle, phandle = 1;
+    uint32_t fwspi_clk_phandle;
     MachineState *mc = MACHINE(s);
     bool is_32_bit = riscv_is_32bit(&s->soc);
     uint32_t *intc_phandles = g_new0(uint32_t, s->soc.num_harts);
@@ -325,6 +330,43 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     qemu_fdt_setprop_cell(fdt, nodename, "phandle", phy_phandle);
     g_free(nodename);
 
+    /* Fixed clock feeding the FWSPI controller */
+    nodename = g_strdup("/soc/fixed-clock");
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "fixed-clock");
+    qemu_fdt_setprop_cell(fdt, nodename, "#clock-cells", 0);
+    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 50000000);
+    fwspi_clk_phandle = ++phandle;
+    qemu_fdt_setprop_cell(fdt, nodename, "phandle", fwspi_clk_phandle);
+
+    /* FWSPI: Synopsys DWC SSI controller with a SPI NOR flash on CS0 */
+    nodename = g_strdup_printf("/soc/spi@%lx",
+                               (long)mmap[LINKEDSEMI_C_FWSPI].base);
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible",
+                            "snps,dwc-ssi-1.01a");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_FWSPI].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_FWSPI].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_FWSPI].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_FWSPI].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupts", 44);
+    qemu_fdt_setprop_cell(fdt, nodename, "num-cs", 2);
+    qemu_fdt_setprop_cell(fdt, nodename, "reg-io-width", 4);
+    qemu_fdt_setprop_cell(fdt, nodename, "clocks", fwspi_clk_phandle);
+    qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 1);
+    qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+
+    nodename = g_strdup_printf("/soc/spi@%lx/flash@0",
+                               (long)mmap[LINKEDSEMI_C_FWSPI].base);
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "jedec,spi-nor");
+    qemu_fdt_setprop_cell(fdt, nodename, "reg", 0);
+    qemu_fdt_setprop_cell(fdt, nodename, "spi-max-frequency", 50000000);
+    g_free(nodename);
+
     /* Add rng-seed to /chosen */
     qemu_guest_getrandom_nofail(rng_seed, sizeof(rng_seed));
     qemu_fdt_setprop(fdt, "/chosen", "rng-seed", rng_seed, sizeof(rng_seed));
@@ -411,6 +453,36 @@ static void linkedsemi_c_init(MachineState *machine)
 
     csky_uart_create(linkedsemi_c_memmap[LINKEDSEMI_C_UART12].base, irqs[20],
                     NULL, serial_hd(0));
+
+    /* FWSPI: Synopsys DWC SSI controller with SPI NOR flash on CS0 */
+    DeviceState *fwspi = qdev_new(TYPE_DWC_SSI);
+
+    qdev_prop_set_uint32(fwspi, "num-cs", 2);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(fwspi), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(fwspi), 0,
+                    linkedsemi_c_memmap[LINKEDSEMI_C_FWSPI].base);
+
+    /* The 9 SSI IRQ lines are ORed into the SoC combined SPI IRQ (PLIC #44) */
+    DeviceState *fwspi_or = qdev_new(TYPE_OR_IRQ);
+    qdev_prop_set_uint16(fwspi_or, "num-lines", DWC_SSI_IRQ_COUNT);
+    qdev_realize_and_unref(fwspi_or, NULL, &error_fatal);
+    for (i = 0; i < DWC_SSI_IRQ_COUNT; i++) {
+        sysbus_connect_irq(SYS_BUS_DEVICE(fwspi), i, qdev_get_gpio_in(fwspi_or, i));
+    }
+    qdev_connect_gpio_out(fwspi_or, 0, irqs[LINKEDSEMI_C_FWSPI_IRQ]);
+
+    /* SPI NOR flash on CS0, content from -drive if=mtd,file=xxx */
+    SSIBus *fwspi_bus = (SSIBus *)qdev_get_child_bus(fwspi, "spi");
+    DeviceState *fwspi_flash = qdev_new("mt35xu02gbba"); /* 256 MiB Micron MT35XU02G octal NOR */
+    qdev_prop_set_uint8(fwspi_flash, "cs", 0);
+    DriveInfo *fwspi_dinfo = drive_get(IF_MTD, 0, 0);
+    if (fwspi_dinfo) {
+        qdev_prop_set_drive_err(fwspi_flash, "drive",
+                                blk_by_legacy_dinfo(fwspi_dinfo), &error_fatal);
+    }
+    ssi_realize_and_unref(fwspi_flash, fwspi_bus, &error_fatal);
+    qdev_connect_gpio_out_named(fwspi, "cs", 0,
+                                qdev_get_gpio_in_named(fwspi_flash, SSI_GPIO_CS, 0));
 
     sifive_test_create(linkedsemi_c_memmap[LINKEDSEMI_C_TEST].base);
 

@@ -1076,6 +1076,7 @@ static Property dwc_ssi_properties[] = {
     DEFINE_PROP_UINT32("num-cs", DwcSsiState, cfg.num_cs, 1),
     DEFINE_PROP_UINT32("fifo-depth", DwcSsiState, cfg.fifo_depth, 256),
     DEFINE_PROP_BOOL("master-mode", DwcSsiState, cfg.master_mode, true),
+    DEFINE_PROP_END_OF_LIST(),
 };
 
 static void dwc_ssi_class_init(ObjectClass *klass, void *data)

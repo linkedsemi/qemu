@@ -295,8 +295,14 @@ static uint32_t dwc_ssi_irq_raw_status(DwcSsiState *s)
 
 static void dwc_ssi_update_irq(DwcSsiState *s)
 {
-    uint32_t status = dwc_ssi_irq_raw_status(s) &
-                      s->regs[R_IMR] & DWC_SSI_IRQ_VALID_MASK;
+    uint32_t status;
+
+    if (!s->regs[R_IMR]) {
+        return;
+    }
+
+    status = dwc_ssi_irq_raw_status(s) &
+             s->regs[R_IMR] & DWC_SSI_IRQ_VALID_MASK;
 
     for (int i = 0; i < DWC_SSI_IRQ_COUNT; i++) {
         qemu_set_irq(s->irqs[i], !!(status & dwc_ssi_irq_status_mask[i]));
@@ -872,6 +878,12 @@ static void dwc_ssi_write(void *opaque, hwaddr addr,
     case A_IMR:
         dwc_ssi_write_masked(s, R_IMR, value,
                              DWC_SSI_IMR_WRITABLE_MASK);
+        if (!s->regs[R_IMR]) {
+            for (int i = 0; i < DWC_SSI_IRQ_COUNT; i++) {
+                qemu_set_irq(s->irqs[i], 0);
+            }
+            return;
+        }
         dwc_ssi_update_irq(s);
         break;
     case A_ISR:

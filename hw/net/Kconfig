@@ -165,3 +165,6 @@ config CSKY_MAC
 config CSKY_MAC_V2
     bool
     select PTIMER
+
+config LINKEDSEMI_DWMAC
+    bool

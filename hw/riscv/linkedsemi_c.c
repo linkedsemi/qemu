@@ -33,7 +33,7 @@
 #include "hw/misc/sifive_test.h"
 #include "hw/intc/riscv_aclint.h"
 #include "hw/char/csky_uart.h"
-#include "hw/net/npcm_gmac.h"
+#include "hw/net/linkedsemi_dwmac.h"
 #include "hw/ssi/dwc_ssi.h"
 #include "hw/or-irq.h"
 #include "sysemu/blockdev.h"
@@ -73,7 +73,7 @@ typedef struct RISCVLinkedsemiCState {
 
     /*< public >*/
     RISCVHartArrayState soc;
-    NPCMGMACState gmac;
+    LinkedSemiDWMACState gmac;
     int fdt_size;
 } RISCVLinkedsemiCState;
 
@@ -113,7 +113,8 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     int cpu;
     uint32_t *cells;
     char *nodename;
-    uint32_t plic_phandle, phy_phandle, phandle = 1;
+    char *fixed_link;
+    uint32_t plic_phandle, phandle = 1;
     uint32_t fwspi_clk_phandle;
     MachineState *mc = MACHINE(s);
     bool is_32_bit = riscv_is_32bit(&s->soc);
@@ -121,6 +122,16 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     uint8_t rng_seed[32];
     static const char * const clint_compat[2] = {
         "sifive,clint0", "riscv,clint0"
+    };
+    /*
+     * The generic stmmac platform driver only matches "snps,dwmac", while
+     * stmmac_probe_config_dt() selects DWMAC_CORE_GMAC4 when any of
+     * stmmac_gmac4_compats[] (which includes "snps,dwmac-5.20") matches.
+     * Both strings are therefore required, in this order, exactly like the
+     * board DTS in U-Boot (lsbmc_evk.dts).
+     */
+    static const char * const gmac_compat[2] = {
+        "snps,dwmac", "snps,dwmac-5.20"
     };
 
     fdt = mc->fdt = create_device_tree(&s->fdt_size);
@@ -287,12 +298,25 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     qemu_fdt_setprop_cells(fdt, nodename, "reg-io-width", 0x4);
     g_free(nodename);
 
+    /*
+     * Fixed clock feeding the FWSPI controller and the GMAC CSR/PTP clock.
+     * It is created before its consumers so they can reference its phandle.
+     */
+    nodename = g_strdup("/soc/fixed-clock");
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "fixed-clock");
+    qemu_fdt_setprop_cell(fdt, nodename, "#clock-cells", 0);
+    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 50000000);
+    fwspi_clk_phandle = ++phandle;
+    qemu_fdt_setprop_cell(fdt, nodename, "phandle", fwspi_clk_phandle);
+
     /* Ethernet / GMAC */
-    phy_phandle = phandle++;
     nodename = g_strdup_printf("/soc/ethernet@%lx",
                                (long)mmap[LINKEDSEMI_C_GMAC].base);
     qemu_fdt_add_subnode(fdt, nodename);
-    qemu_fdt_setprop_string(fdt, nodename, "compatible", "snps,dwmac");
+    qemu_fdt_setprop_string_array(fdt, nodename, "compatible",
+                                  (char **)&gmac_compat,
+                                  ARRAY_SIZE(gmac_compat));
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
                            HI_CELL(mmap[LINKEDSEMI_C_GMAC].base),
                            LOW_CELL(mmap[LINKEDSEMI_C_GMAC].base),
@@ -302,42 +326,36 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     qemu_fdt_setprop_cell(fdt, nodename, "interrupts", LINKEDSEMI_C_GMAC_IRQ);
     qemu_fdt_setprop_string(fdt, nodename, "interrupt-names", "macirq");
     qemu_fdt_setprop_string(fdt, nodename, "phy-mode", "rgmii");
-    qemu_fdt_setprop_cell(fdt, nodename, "phy-handle", phy_phandle);
     qemu_fdt_setprop_cell(fdt, nodename, "rx-fifo-depth", 2048);
     qemu_fdt_setprop_cell(fdt, nodename, "tx-fifo-depth", 2048);
+    /*
+     * No jumbo frames: the model drops RX frames larger than a VLAN-tagged
+     * 1500-byte MTU frame.  Cap the driver's max_mtu at 1500 as well, so
+     * userspace cannot select an MTU the device cannot handle.
+     */
+    qemu_fdt_setprop_cell(fdt, nodename, "max-frame-size", 1500);
     qemu_fdt_setprop_cell(fdt, nodename, "snps,ps-speed", 1000);
     qemu_fdt_setprop_cell(fdt, nodename, "snps,txpbl", 16);
     qemu_fdt_setprop_cell(fdt, nodename, "snps,rxpbl", 16);
+    qemu_fdt_setprop_cell(fdt, nodename, "clocks", fwspi_clk_phandle);
+    qemu_fdt_setprop_string(fdt, nodename, "clock-names", "stmmaceth");
     qemu_fdt_setprop(fdt, nodename, "local-mac-address",
                      s->gmac.conf.macaddr.a,
                      sizeof(s->gmac.conf.macaddr.a));
     qemu_fdt_add_subnode(fdt, "/aliases");
     qemu_fdt_setprop_string(fdt, "/aliases", "ethernet0", nodename);
-    g_free(nodename);
 
-    nodename = g_strdup_printf("/soc/ethernet@%lx/mdio",
-                               (long)mmap[LINKEDSEMI_C_GMAC].base);
-    qemu_fdt_add_subnode(fdt, nodename);
-    qemu_fdt_setprop_string(fdt, nodename, "compatible", "snps,dwmac-mdio");
-    qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 1);
-    qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
+    /*
+     * Fixed link: the emulated MAC always reports 1 Gbit/s full duplex.
+     * This matches the board DTS and avoids an emulated MDIO/PHY, which
+     * the stmmac fixed-link path does not probe.
+     */
+    fixed_link = g_strdup_printf("%s/fixed-link", nodename);
+    qemu_fdt_add_subnode(fdt, fixed_link);
+    qemu_fdt_setprop_cell(fdt, fixed_link, "speed", 1000);
+    qemu_fdt_setprop(fdt, fixed_link, "full-duplex", NULL, 0);
+    g_free(fixed_link);
     g_free(nodename);
-
-    nodename = g_strdup_printf("/soc/ethernet@%lx/mdio/ethernet-phy@0",
-                               (long)mmap[LINKEDSEMI_C_GMAC].base);
-    qemu_fdt_add_subnode(fdt, nodename);
-    qemu_fdt_setprop_cell(fdt, nodename, "reg", 0);
-    qemu_fdt_setprop_cell(fdt, nodename, "phandle", phy_phandle);
-    g_free(nodename);
-
-    /* Fixed clock feeding the FWSPI controller */
-    nodename = g_strdup("/soc/fixed-clock");
-    qemu_fdt_add_subnode(fdt, nodename);
-    qemu_fdt_setprop_string(fdt, nodename, "compatible", "fixed-clock");
-    qemu_fdt_setprop_cell(fdt, nodename, "#clock-cells", 0);
-    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 50000000);
-    fwspi_clk_phandle = ++phandle;
-    qemu_fdt_setprop_cell(fdt, nodename, "phandle", fwspi_clk_phandle);
 
     /* FWSPI: Synopsys DWC SSI controller with a SPI NOR flash on CS0 */
     nodename = g_strdup_printf("/soc/spi@%lx",
@@ -488,7 +506,7 @@ static void linkedsemi_c_init(MachineState *machine)
 
     /* Create the GMAC */
     object_initialize_child(OBJECT(machine), "gmac", &s->gmac,
-                            TYPE_NPCM_GMAC);
+                            TYPE_LINKEDSEMI_DWMAC);
     qemu_configure_nic_device(DEVICE(&s->gmac), true, NULL);
     sysbus_realize(SYS_BUS_DEVICE(&s->gmac), &error_abort);
     sysbus_mmio_map(SYS_BUS_DEVICE(&s->gmac), 0,

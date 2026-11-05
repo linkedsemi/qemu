@@ -39,7 +39,8 @@ enum {
     LINKEDSEMI_C_PCIE0_EP = 15,
     LINKEDSEMI_C_TEST = 16,
     LINKEDSEMI_C_GMAC = 17,
-    LINKEDSEMI_C_ACLINT_DEFAULT_TIMEBASE_FREQ = 25000000,
+    /* Matches timebase-frequency in the lsbmc_evk board DTS */
+    LINKEDSEMI_C_ACLINT_DEFAULT_TIMEBASE_FREQ = 37037000,
 };
 
 extern const MemMapEntry linkedsemi_c_memmap[];

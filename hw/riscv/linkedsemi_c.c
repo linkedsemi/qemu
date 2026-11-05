@@ -108,38 +108,8 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_GMAC]         = { 0x0095000000,    16 * KiB },
 };
 
-static void *create_fdt(RISCVLinkedsemiCState *s,
-                        const struct MemMapEntry *mmap,
-                        uint64_t mem_size, const char *cmdline)
+static void create_fdt_root(void *fdt)
 {
-    void *fdt;
-    int cpu;
-    uint32_t *cells;
-    char *nodename;
-    char *fixed_link;
-    uint32_t plic_phandle, phandle = 1;
-    uint32_t fwspi_clk_phandle;
-    MachineState *mc = MACHINE(s);
-    bool is_32_bit = riscv_is_32bit(&s->soc);
-    uint32_t *intc_phandles = g_new0(uint32_t, s->soc.num_harts);
-    uint8_t rng_seed[32];
-    /*
-     * The generic stmmac platform driver only matches "snps,dwmac", while
-     * stmmac_probe_config_dt() selects DWMAC_CORE_GMAC4 when any of
-     * stmmac_gmac4_compats[] (which includes "snps,dwmac-5.20") matches.
-     * Both strings are therefore required, in this order, exactly like the
-     * board DTS in U-Boot (lsbmc_evk.dts).
-     */
-    static const char * const gmac_compat[2] = {
-        "snps,dwmac", "snps,dwmac-5.20"
-    };
-
-    fdt = mc->fdt = create_device_tree(&s->fdt_size);
-    if (!fdt) {
-        error_report("create_device_tree() failed");
-        exit(1);
-    }
-
     qemu_fdt_setprop_cell(fdt, "/", "#size-cells", 0x2);
     qemu_fdt_setprop_cell(fdt, "/", "#address-cells", 0x2);
     qemu_fdt_setprop_string(fdt, "/", "compatible", "linkedsemi,linkedsemi_c");
@@ -149,9 +119,14 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     qemu_fdt_setprop_string(fdt, "/soc", "compatible", "simple-bus");
     qemu_fdt_setprop_cell(fdt, "/soc", "#size-cells", 0x2);
     qemu_fdt_setprop_cell(fdt, "/soc", "#address-cells", 0x2);
+}
 
-    nodename = g_strdup_printf("/memory@%lx",
-                               (long)mmap[LINKEDSEMI_C_DRAM].base);
+static void create_fdt_memory(void *fdt, const struct MemMapEntry *mmap,
+                              uint64_t mem_size)
+{
+    char *nodename = g_strdup_printf("/memory@%lx",
+                                     (long)mmap[LINKEDSEMI_C_DRAM].base);
+
     qemu_fdt_add_subnode(fdt, nodename);
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
                            mmap[LINKEDSEMI_C_DRAM].base >> 32,
@@ -160,8 +135,14 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                            mem_size);
     qemu_fdt_setprop_string(fdt, nodename, "device_type", "memory");
     g_free(nodename);
+}
 
-    /* cpus node */
+static void create_fdt_cpus(void *fdt, RISCVLinkedsemiCState *s,
+                            uint32_t *intc_phandles, uint32_t *phandle)
+{
+    bool is_32_bit = riscv_is_32bit(&s->soc);
+    int cpu;
+
     qemu_fdt_add_subnode(fdt, "/cpus");
     qemu_fdt_setprop_cell(fdt, "/cpus", "timebase-frequency",
                           LINKEDSEMI_C_ACLINT_DEFAULT_TIMEBASE_FREQ);
@@ -170,9 +151,10 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
 
     for (cpu = s->soc.num_harts - 1; cpu >= 0; cpu--) {
         RISCVCPU *cpu_ptr = &s->soc.harts[cpu];
-        int intc_phandle = phandle++;
+        uint32_t intc_phandle = (*phandle)++;
         char *intc = g_strdup_printf("/cpus/cpu@%d/interrupt-controller", cpu);
-        char *isa = riscv_isa_string(&s->soc.harts[cpu]);
+        g_autofree char *isa = riscv_isa_string(&s->soc.harts[cpu]);
+        char *nodename;
         intc_phandles[cpu] = intc_phandle;
 
         nodename = g_strdup_printf("/cpus/cpu@%d", cpu);
@@ -216,26 +198,33 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
         g_free(intc);
         g_free(nodename);
     }
+}
 
-    plic_phandle = 0;
-    plic_phandle = ++phandle;
-    cells = g_new0(uint32_t, s->soc.num_harts * 4);
-    for (cpu = 0; cpu < s->soc.num_harts; cpu++) {
+static uint32_t create_fdt_plic(void *fdt, const struct MemMapEntry *mmap,
+                                int num_harts, const uint32_t *intc_phandles,
+                                uint32_t *phandle)
+{
+    uint32_t *cells = g_new0(uint32_t, num_harts * 4);
+    uint32_t plic_phandle = (*phandle)++;
+    char *nodename;
+    int cpu;
+
+    for (cpu = 0; cpu < num_harts; cpu++) {
         cells[cpu * 4 + 0] = cpu_to_be32(intc_phandles[cpu]);
         /* The board DTS marks the M-mode context with 0xffffffff */
         cells[cpu * 4 + 1] = cpu_to_be32(0xffffffff);
         cells[cpu * 4 + 2] = cpu_to_be32(intc_phandles[cpu]);
         cells[cpu * 4 + 3] = cpu_to_be32(IRQ_S_EXT);
     }
-    nodename = g_strdup_printf("/soc/interrupt-controller@%lx",
-                                (long)mmap[LINKEDSEMI_C_PLIC].base);
+    nodename = g_strdup_printf("/soc/interrupt-controller@%" HWADDR_PRIx,
+                               (hwaddr)mmap[LINKEDSEMI_C_PLIC].base);
     qemu_fdt_add_subnode(fdt, nodename);
     qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 0);
     qemu_fdt_setprop_cell(fdt, nodename, "#interrupt-cells", 2);
     qemu_fdt_setprop_string(fdt, nodename, "compatible", "thead,c900-plic");
     qemu_fdt_setprop(fdt, nodename, "interrupt-controller", NULL, 0);
     qemu_fdt_setprop(fdt, nodename, "interrupts-extended", cells,
-                        s->soc.num_harts * sizeof(uint32_t) * 4);
+                        num_harts * sizeof(uint32_t) * 4);
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
                             HI_CELL(mmap[LINKEDSEMI_C_PLIC].base),
                             LOW_CELL(mmap[LINKEDSEMI_C_PLIC].base),
@@ -246,20 +235,27 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     qemu_fdt_setprop_cell(fdt, nodename, "riscv,ndev",
                     LINKEDSEMI_C_PLIC_NUM_SOURCES - 1);
     qemu_fdt_setprop_cells(fdt, nodename, "phandle", plic_phandle);
-    plic_phandle = qemu_fdt_get_phandle(fdt, nodename);
-    phandle = plic_phandle + 1;
     g_free(nodename);
+    g_free(cells);
 
+    return plic_phandle;
+}
 
-    /* CLINT */
-    for (cpu = 0; cpu < s->soc.num_harts; cpu++) {
+static void create_fdt_clint(void *fdt, const struct MemMapEntry *mmap,
+                             int num_harts, const uint32_t *intc_phandles)
+{
+    uint32_t *cells = g_new0(uint32_t, num_harts * 4);
+    char *nodename;
+    int cpu;
+
+    for (cpu = 0; cpu < num_harts; cpu++) {
         cells[cpu * 4 + 0] = cpu_to_be32(intc_phandles[cpu]);
         cells[cpu * 4 + 1] = cpu_to_be32(IRQ_M_SOFT);
         cells[cpu * 4 + 2] = cpu_to_be32(intc_phandles[cpu]);
         cells[cpu * 4 + 3] = cpu_to_be32(IRQ_M_TIMER);
     }
-    nodename = g_strdup_printf("/soc/clint@%lx",
-                               (long)mmap[LINKEDSEMI_C_CLINT].base);
+    nodename = g_strdup_printf("/soc/clint@%" HWADDR_PRIx,
+                               (hwaddr)mmap[LINKEDSEMI_C_CLINT].base);
     qemu_fdt_add_subnode(fdt, nodename);
     qemu_fdt_setprop_string(fdt, nodename, "compatible", "thead,c900-clint");
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
@@ -268,12 +264,17 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                            HI_CELL(mmap[LINKEDSEMI_C_CLINT].size),
                            LOW_CELL(mmap[LINKEDSEMI_C_CLINT].size));
     qemu_fdt_setprop(fdt, nodename, "interrupts-extended",
-                     cells, s->soc.num_harts * sizeof(uint32_t) * 4);
-    g_free(cells);
+                     cells, num_harts * sizeof(uint32_t) * 4);
     g_free(nodename);
+    g_free(cells);
+}
 
-    nodename = g_strdup_printf("/soc/serial@%lx",
-                               (long)mmap[LINKEDSEMI_C_UART12].base);
+static char *create_fdt_uart(void *fdt, const struct MemMapEntry *mmap,
+                             uint32_t plic_phandle)
+{
+    char *nodename = g_strdup_printf("/soc/serial@%lx",
+                                     (long)mmap[LINKEDSEMI_C_UART12].base);
+
     qemu_fdt_add_subnode(fdt, nodename);
     qemu_fdt_setprop_string(fdt, nodename, "compatible",
                             "snps,dw-apb-uart");
@@ -282,11 +283,6 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                            LOW_CELL(mmap[LINKEDSEMI_C_UART12].base),
                            HI_CELL(mmap[LINKEDSEMI_C_UART12].size),
                            LOW_CELL(mmap[LINKEDSEMI_C_UART12].size));
-    qemu_fdt_add_subnode(fdt, "/chosen");
-    qemu_fdt_setprop_string(fdt, "/chosen", "stdout-path", nodename);
-    if (cmdline && *cmdline) {
-        qemu_fdt_setprop_string(fdt, "/chosen", "bootargs", cmdline);
-    }
     qemu_fdt_setprop_cells(fdt, nodename, "interrupt-parent", plic_phandle);
     qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
                            LINKEDSEMI_C_UART12_IRQ, 4);
@@ -295,23 +291,63 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     qemu_fdt_setprop_cells(fdt, nodename, "reg-shift", 0x2);
     qemu_fdt_setprop_cells(fdt, nodename, "reg-io-width", 0x4);
     qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
-    g_free(nodename);
 
-    /*
-     * Fixed clock feeding the FWSPI controller and the GMAC CSR/PTP clock.
-     * It is created before its consumers so they can reference its phandle.
-     */
-    nodename = g_strdup("/soc/fixed-clock");
+    return nodename;
+}
+
+static void create_fdt_chosen(void *fdt, const char *stdout_path,
+                              const char *cmdline)
+{
+    uint8_t rng_seed[32];
+
+    qemu_fdt_add_subnode(fdt, "/chosen");
+    qemu_fdt_setprop_string(fdt, "/chosen", "stdout-path", stdout_path);
+    if (cmdline && *cmdline) {
+        qemu_fdt_setprop_string(fdt, "/chosen", "bootargs", cmdline);
+    }
+
+    qemu_guest_getrandom_nofail(rng_seed, sizeof(rng_seed));
+    qemu_fdt_setprop(fdt, "/chosen", "rng-seed", rng_seed, sizeof(rng_seed));
+}
+
+/*
+ * Fixed clock feeding the FWSPI controller and the GMAC CSR/PTP clock.
+ * It is created before its consumers so they can reference its phandle.
+ * Like the board DTS (lsbmc_evk.dts), keep it at the root: a clock has
+ * no reg, so placing it under the /soc simple-bus would be invalid.
+ */
+static uint32_t create_fdt_fixed_clock(void *fdt, uint32_t *phandle)
+{
+    const char *nodename = "/fixed-clock-core";
+    uint32_t clk_phandle = (*phandle)++;
+
     qemu_fdt_add_subnode(fdt, nodename);
     qemu_fdt_setprop_string(fdt, nodename, "compatible", "fixed-clock");
     qemu_fdt_setprop_cell(fdt, nodename, "#clock-cells", 0);
-    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 50000000);
-    fwspi_clk_phandle = ++phandle;
-    qemu_fdt_setprop_cell(fdt, nodename, "phandle", fwspi_clk_phandle);
+    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 4000000);
+    qemu_fdt_setprop_cell(fdt, nodename, "phandle", clk_phandle);
 
-    /* Ethernet / GMAC */
-    nodename = g_strdup_printf("/soc/ethernet@%lx",
-                               (long)mmap[LINKEDSEMI_C_GMAC].base);
+    return clk_phandle;
+}
+
+static void create_fdt_gmac(void *fdt, RISCVLinkedsemiCState *s,
+                            const struct MemMapEntry *mmap,
+                            uint32_t plic_phandle, uint32_t clk_phandle)
+{
+    /*
+     * The generic stmmac platform driver only matches "snps,dwmac", while
+     * stmmac_probe_config_dt() selects DWMAC_CORE_GMAC4 when any of
+     * stmmac_gmac4_compats[] (which includes "snps,dwmac-5.20") matches.
+     * Both strings are therefore required, in this order, exactly like the
+     * board DTS in U-Boot (lsbmc_evk.dts).
+     */
+    static const char * const gmac_compat[2] = {
+        "snps,dwmac", "snps,dwmac-5.20"
+    };
+    char *nodename = g_strdup_printf("/soc/ethernet@%lx",
+                                     (long)mmap[LINKEDSEMI_C_GMAC].base);
+    char *fixed_link;
+
     qemu_fdt_add_subnode(fdt, nodename);
     qemu_fdt_setprop_string_array(fdt, nodename, "compatible",
                                   (char **)&gmac_compat,
@@ -337,7 +373,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     qemu_fdt_setprop_cell(fdt, nodename, "snps,ps-speed", 1000);
     qemu_fdt_setprop_cell(fdt, nodename, "snps,txpbl", 16);
     qemu_fdt_setprop_cell(fdt, nodename, "snps,rxpbl", 16);
-    qemu_fdt_setprop_cell(fdt, nodename, "clocks", fwspi_clk_phandle);
+    qemu_fdt_setprop_cell(fdt, nodename, "clocks", clk_phandle);
     qemu_fdt_setprop_string(fdt, nodename, "clock-names", "stmmaceth");
     qemu_fdt_setprop(fdt, nodename, "local-mac-address",
                      s->gmac.conf.macaddr.a,
@@ -356,10 +392,15 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     qemu_fdt_setprop(fdt, fixed_link, "full-duplex", NULL, 0);
     g_free(fixed_link);
     g_free(nodename);
+}
 
-    /* FWSPI: Synopsys DWC SSI controller with a SPI NOR flash on CS0 */
-    nodename = g_strdup_printf("/soc/spi@%lx",
-                               (long)mmap[LINKEDSEMI_C_FWSPI].base);
+static void create_fdt_fwspi(void *fdt, const struct MemMapEntry *mmap,
+                             uint32_t plic_phandle, uint32_t clk_phandle)
+{
+    char *nodename = g_strdup_printf("/soc/spi@%lx",
+                                     (long)mmap[LINKEDSEMI_C_FWSPI].base);
+    char *flash;
+
     qemu_fdt_add_subnode(fdt, nodename);
     qemu_fdt_setprop_string(fdt, nodename, "compatible",
                             "snps,dwc-ssi-1.01a");
@@ -373,22 +414,51 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                            LINKEDSEMI_C_FWSPI_IRQ, 4);
     qemu_fdt_setprop_cell(fdt, nodename, "num-cs", 2);
     qemu_fdt_setprop_cell(fdt, nodename, "reg-io-width", 4);
-    qemu_fdt_setprop_cell(fdt, nodename, "clocks", fwspi_clk_phandle);
+    qemu_fdt_setprop_cell(fdt, nodename, "clocks", clk_phandle);
     qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 1);
     qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
     qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
 
-    nodename = g_strdup_printf("/soc/spi@%lx/flash@0",
-                               (long)mmap[LINKEDSEMI_C_FWSPI].base);
-    qemu_fdt_add_subnode(fdt, nodename);
-    qemu_fdt_setprop_string(fdt, nodename, "compatible", "jedec,spi-nor");
-    qemu_fdt_setprop_cell(fdt, nodename, "reg", 0);
-    qemu_fdt_setprop_cell(fdt, nodename, "spi-max-frequency", 50000000);
+    flash = g_strdup_printf("%s/flash@0", nodename);
+    qemu_fdt_add_subnode(fdt, flash);
+    qemu_fdt_setprop_string(fdt, flash, "compatible", "jedec,spi-nor");
+    qemu_fdt_setprop_cell(fdt, flash, "reg", 0);
+    qemu_fdt_setprop_cell(fdt, flash, "spi-max-frequency", 50000);
+    g_free(flash);
     g_free(nodename);
+}
 
-    /* Add rng-seed to /chosen */
-    qemu_guest_getrandom_nofail(rng_seed, sizeof(rng_seed));
-    qemu_fdt_setprop(fdt, "/chosen", "rng-seed", rng_seed, sizeof(rng_seed));
+static void *create_fdt(RISCVLinkedsemiCState *s,
+                        const struct MemMapEntry *mmap,
+                        uint64_t mem_size, const char *cmdline)
+{
+    MachineState *mc = MACHINE(s);
+    uint32_t phandle = 1;
+    uint32_t plic_phandle, core_clk_phandle;
+    uint32_t *intc_phandles;
+    g_autofree char *stdout_path = NULL;
+    void *fdt;
+
+    fdt = mc->fdt = create_device_tree(&s->fdt_size);
+    if (!fdt) {
+        error_report("create_device_tree() failed");
+        exit(1);
+    }
+
+    create_fdt_root(fdt);
+    create_fdt_memory(fdt, mmap, mem_size);
+
+    intc_phandles = g_new0(uint32_t, s->soc.num_harts);
+    create_fdt_cpus(fdt, s, intc_phandles, &phandle);
+    plic_phandle = create_fdt_plic(fdt, mmap, s->soc.num_harts,
+                                   intc_phandles, &phandle);
+    create_fdt_clint(fdt, mmap, s->soc.num_harts, intc_phandles);
+    stdout_path = create_fdt_uart(fdt, mmap, plic_phandle);
+    create_fdt_chosen(fdt, stdout_path, cmdline);
+
+    core_clk_phandle = create_fdt_fixed_clock(fdt, &phandle);
+    create_fdt_gmac(fdt, s, mmap, plic_phandle, core_clk_phandle);
+    create_fdt_fwspi(fdt, mmap, plic_phandle, core_clk_phandle);
 
     g_free(intc_phandles);
     return fdt;

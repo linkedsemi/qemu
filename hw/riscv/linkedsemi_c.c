@@ -47,10 +47,13 @@
 
 #define LINKEDSEMI_C_GMAC_IRQ 101
 #define LINKEDSEMI_C_FWSPI_IRQ 44
+#define LINKEDSEMI_C_UART12_IRQ 71
 
 enum {
-    LINKEDSEMI_C_PLIC_NUM_SOURCES = 1023,
-    LINKEDSEMI_C_PLIC_NUM_PRIORITIES = 32,
+    /* Sources 1..240, matching riscv,ndev = <240> in the board DTS */
+    LINKEDSEMI_C_PLIC_NUM_SOURCES = 241,
+    /* 3 priority bits, so the highest priority value is 7 */
+    LINKEDSEMI_C_PLIC_NUM_PRIORITIES = 7,
     LINKEDSEMI_C_PLIC_PRIORITY_BASE = 0x0,
     LINKEDSEMI_C_PLIC_PENDING_BASE = 0x1000,
     LINKEDSEMI_C_PLIC_ENABLE_BASE = 0x2000,
@@ -120,9 +123,6 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     bool is_32_bit = riscv_is_32bit(&s->soc);
     uint32_t *intc_phandles = g_new0(uint32_t, s->soc.num_harts);
     uint8_t rng_seed[32];
-    static const char * const clint_compat[2] = {
-        "sifive,clint0", "riscv,clint0"
-    };
     /*
      * The generic stmmac platform driver only matches "snps,dwmac", while
      * stmmac_probe_config_dt() selects DWMAC_CORE_GMAC4 when any of
@@ -164,7 +164,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     /* cpus node */
     qemu_fdt_add_subnode(fdt, "/cpus");
     qemu_fdt_setprop_cell(fdt, "/cpus", "timebase-frequency",
-                          RISCV_ACLINT_DEFAULT_TIMEBASE_FREQ);
+                          LINKEDSEMI_C_ACLINT_DEFAULT_TIMEBASE_FREQ);
     qemu_fdt_setprop_cell(fdt, "/cpus", "#size-cells", 0x0);
     qemu_fdt_setprop_cell(fdt, "/cpus", "#address-cells", 0x1);
 
@@ -222,16 +222,17 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     cells = g_new0(uint32_t, s->soc.num_harts * 4);
     for (cpu = 0; cpu < s->soc.num_harts; cpu++) {
         cells[cpu * 4 + 0] = cpu_to_be32(intc_phandles[cpu]);
-        cells[cpu * 4 + 1] = cpu_to_be32(IRQ_M_EXT);
+        /* The board DTS marks the M-mode context with 0xffffffff */
+        cells[cpu * 4 + 1] = cpu_to_be32(0xffffffff);
         cells[cpu * 4 + 2] = cpu_to_be32(intc_phandles[cpu]);
         cells[cpu * 4 + 3] = cpu_to_be32(IRQ_S_EXT);
     }
     nodename = g_strdup_printf("/soc/interrupt-controller@%lx",
                                 (long)mmap[LINKEDSEMI_C_PLIC].base);
     qemu_fdt_add_subnode(fdt, nodename);
-    qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 2);
-    qemu_fdt_setprop_cell(fdt, nodename, "#interrupt-cells", 1);
-    qemu_fdt_setprop_string(fdt, nodename, "compatible", "riscv,plic0");
+    qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 0);
+    qemu_fdt_setprop_cell(fdt, nodename, "#interrupt-cells", 2);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "thead,c900-plic");
     qemu_fdt_setprop(fdt, nodename, "interrupt-controller", NULL, 0);
     qemu_fdt_setprop(fdt, nodename, "interrupts-extended", cells,
                         s->soc.num_harts * sizeof(uint32_t) * 4);
@@ -240,11 +241,10 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                             LOW_CELL(mmap[LINKEDSEMI_C_PLIC].base),
                             HI_CELL(mmap[LINKEDSEMI_C_PLIC].size),
                             LOW_CELL(mmap[LINKEDSEMI_C_PLIC].size));
-    qemu_fdt_setprop_string(fdt, nodename, "reg-names", "control");
     qemu_fdt_setprop_cell(fdt, nodename, "riscv,max-priority",
                     LINKEDSEMI_C_PLIC_NUM_PRIORITIES);
     qemu_fdt_setprop_cell(fdt, nodename, "riscv,ndev",
-                    LINKEDSEMI_C_PLIC_NUM_SOURCES);
+                    LINKEDSEMI_C_PLIC_NUM_SOURCES - 1);
     qemu_fdt_setprop_cells(fdt, nodename, "phandle", plic_phandle);
     plic_phandle = qemu_fdt_get_phandle(fdt, nodename);
     phandle = plic_phandle + 1;
@@ -261,9 +261,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     nodename = g_strdup_printf("/soc/clint@%lx",
                                (long)mmap[LINKEDSEMI_C_CLINT].base);
     qemu_fdt_add_subnode(fdt, nodename);
-    qemu_fdt_setprop_string_array(fdt, nodename, "compatible",
-                                  (char **)&clint_compat,
-                                  ARRAY_SIZE(clint_compat));
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "thead,c900-clint");
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
                            HI_CELL(mmap[LINKEDSEMI_C_CLINT].base),
                            LOW_CELL(mmap[LINKEDSEMI_C_CLINT].base),
@@ -290,12 +288,13 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
         qemu_fdt_setprop_string(fdt, "/chosen", "bootargs", cmdline);
     }
     qemu_fdt_setprop_cells(fdt, nodename, "interrupt-parent", plic_phandle);
-    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", 0x14);
-    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 0x2255100);
-    qemu_fdt_setprop_cells(fdt, nodename, "clocks", 0x3);
-    qemu_fdt_setprop_string(fdt, nodename, "clock-names", "baudclk");
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_UART12_IRQ, 4);
+    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 37037000);
+    qemu_fdt_setprop_cell(fdt, nodename, "current-speed", 1152000);
     qemu_fdt_setprop_cells(fdt, nodename, "reg-shift", 0x2);
     qemu_fdt_setprop_cells(fdt, nodename, "reg-io-width", 0x4);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
     g_free(nodename);
 
     /*
@@ -323,7 +322,8 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                            HI_CELL(mmap[LINKEDSEMI_C_GMAC].size),
                            LOW_CELL(mmap[LINKEDSEMI_C_GMAC].size));
     qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
-    qemu_fdt_setprop_cell(fdt, nodename, "interrupts", LINKEDSEMI_C_GMAC_IRQ);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_GMAC_IRQ, 4);
     qemu_fdt_setprop_string(fdt, nodename, "interrupt-names", "macirq");
     qemu_fdt_setprop_string(fdt, nodename, "phy-mode", "rgmii");
     qemu_fdt_setprop_cell(fdt, nodename, "rx-fifo-depth", 2048);
@@ -369,7 +369,8 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                            HI_CELL(mmap[LINKEDSEMI_C_FWSPI].size),
                            LOW_CELL(mmap[LINKEDSEMI_C_FWSPI].size));
     qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
-    qemu_fdt_setprop_cell(fdt, nodename, "interrupts", 44);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_FWSPI_IRQ, 4);
     qemu_fdt_setprop_cell(fdt, nodename, "num-cs", 2);
     qemu_fdt_setprop_cell(fdt, nodename, "reg-io-width", 4);
     qemu_fdt_setprop_cell(fdt, nodename, "clocks", fwspi_clk_phandle);
@@ -395,7 +396,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
 
 static void linkedsemi_c_init(MachineState *machine)
 {
-    qemu_irq irqs[128];
+    qemu_irq irqs[LINKEDSEMI_C_PLIC_NUM_SOURCES];
     RISCVLinkedsemiCState *s = RISCV_LINKEDSEMI_C_MACHINE(machine);
     MemoryRegion *system_memory = get_system_memory();
     MemoryRegion *sram = g_new(MemoryRegion, 1);
@@ -447,7 +448,7 @@ static void linkedsemi_c_init(MachineState *machine)
         LINKEDSEMI_C_PLIC_CONTEXT_STRIDE,
         linkedsemi_c_memmap[LINKEDSEMI_C_PLIC].size);
     g_free(plic_hart_config);
-    for (i = 0; i < 127; i++) {
+    for (i = 0; i < ARRAY_SIZE(irqs); i++) {
         irqs[i] = qdev_get_gpio_in(DEVICE(plic), i);
     }
     /* Create ACLINT / CLINT based on aclint_type */
@@ -469,8 +470,8 @@ static void linkedsemi_c_init(MachineState *machine)
         UINT32_MAX, LINKEDSEMI_C_ACLINT_DEFAULT_TIMEBASE_FREQ,
         false);
 
-    csky_uart_create(linkedsemi_c_memmap[LINKEDSEMI_C_UART12].base, irqs[20],
-                    NULL, serial_hd(0));
+    csky_uart_create(linkedsemi_c_memmap[LINKEDSEMI_C_UART12].base,
+                    irqs[LINKEDSEMI_C_UART12_IRQ], NULL, serial_hd(0));
 
     /* FWSPI: Synopsys DWC SSI controller with SPI NOR flash on CS0 */
     DeviceState *fwspi = qdev_new(TYPE_DWC_SSI);

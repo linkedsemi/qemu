@@ -85,7 +85,7 @@ DECLARE_INSTANCE_CHECKER(RISCVLinkedsemiCState, RISCV_LINKEDSEMI_C_MACHINE,
                          TYPE_LINKEDSEMI_C_MACHINE)
 
 const MemMapEntry linkedsemi_c_memmap[] = {
-    [LINKEDSEMI_C_SRAM]         = { 0x0000000000,    1 * MiB },
+    [LINKEDSEMI_C_SRAM0]        = { 0x0000500000,    1 * MiB },
     [LINKEDSEMI_C_DRAM]         = { LS_DRAM_ADDR,    0 },
     [LINKEDSEMI_C_PLIC]         = { 0x4000000000,    64 * MiB },
     [LINKEDSEMI_C_CLINT]        = { 0x4004000000,    64 * KiB },
@@ -95,9 +95,6 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_SDHCI]        = { 0x0092000000,    16 * KiB },
     [LINKEDSEMI_C_AHB_DMA]      = { 0x0001200000,    16 * KiB },
     [LINKEDSEMI_C_AXI_DMA]      = { 0x0065100000,    16 * KiB },
-    [LINKEDSEMI_C_MBOX0]        = { 0x00b0800000,    64 * KiB },
-    [LINKEDSEMI_C_VUART0]       = { 0x00b0000100,    256 },
-    [LINKEDSEMI_C_KCS]          = { 0x00b0000200,    256 },
     [LINKEDSEMI_C_CPU0_SYSCON]  = { 0x0001300000,    4 * KiB },
     [LINKEDSEMI_C_CPU1_SYSCON]  = { 0x0060500000,    4 * KiB },
     [LINKEDSEMI_C_PIPE_SYSCON]  = { 0x0090928000,    4 * KiB },
@@ -106,6 +103,9 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     /* Using the simulation2 for exit qemu */
     [LINKEDSEMI_C_TEST]         = { 0x004c000000,    4 * KiB },
     [LINKEDSEMI_C_GMAC]         = { 0x0095000000,    16 * KiB },
+    [LINKEDSEMI_C_ROM]          = { 0x0000400000,    1 * MiB },
+    [LINKEDSEMI_C_SRAM2]        = { 0x0000600000,    1 * MiB },
+    [LINKEDSEMI_C_AXI2SRAM]     = { 0x00B0000000,    128 * MiB },
 };
 
 static void create_fdt_root(void *fdt)
@@ -485,18 +485,45 @@ static void linkedsemi_c_init(MachineState *machine)
                             &error_abort);
 
     object_property_set_uint(OBJECT(&s->soc), "resetvec",
-                                 linkedsemi_c_memmap[LINKEDSEMI_C_SRAM].base,
+                                 linkedsemi_c_memmap[LINKEDSEMI_C_SRAM0].base,
                                  &error_abort);
     sysbus_realize(SYS_BUS_DEVICE(&s->soc), &error_abort);
     s->soc.harts[0].env.elf_start = kernel_entry;
 
-    /* Register SRAM */
-    memory_region_init_ram(sram, NULL, "linkedsemi_c.sram",
-                           linkedsemi_c_memmap[LINKEDSEMI_C_SRAM].size,
+    /* Register SRAM0 */
+    memory_region_init_ram(sram, NULL, "linkedsemi_c.sram0",
+                           linkedsemi_c_memmap[LINKEDSEMI_C_SRAM0].size,
                            &error_fatal);
     memory_region_add_subregion(system_memory,
-                                linkedsemi_c_memmap[LINKEDSEMI_C_SRAM].base,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_SRAM0].base,
                                 sram);
+
+    /* Register boot ROM */
+    MemoryRegion *rom = g_new(MemoryRegion, 1);
+    memory_region_init_ram(rom, NULL, "linkedsemi_c.rom",
+                           linkedsemi_c_memmap[LINKEDSEMI_C_ROM].size,
+                           &error_fatal);
+    memory_region_add_subregion(system_memory,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_ROM].base,
+                                rom);
+
+    /* Register SRAM2 */
+    MemoryRegion *sram2 = g_new(MemoryRegion, 1);
+    memory_region_init_ram(sram2, NULL, "linkedsemi_c.sram2",
+                           linkedsemi_c_memmap[LINKEDSEMI_C_SRAM2].size,
+                           &error_fatal);
+    memory_region_add_subregion(system_memory,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_SRAM2].base,
+                                sram2);
+
+    /* Register AXI2SRAM */
+    MemoryRegion *axi2sram = g_new(MemoryRegion, 1);
+    memory_region_init_ram(axi2sram, NULL, "linkedsemi_c.axi2sram",
+                           linkedsemi_c_memmap[LINKEDSEMI_C_AXI2SRAM].size,
+                           &error_fatal);
+    memory_region_add_subregion(system_memory,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_AXI2SRAM].base,
+                                axi2sram);
 
     /* Register DRAM */
     memory_region_add_subregion(system_memory,
@@ -608,8 +635,8 @@ static void linkedsemi_c_init(MachineState *machine)
     riscv_load_fdt(LS_FDT_ADDR, machine->fdt);
     riscv_setup_rom_reset_vec(machine, &s->soc,
                                 LS_ZSB_ADDR,
-                                linkedsemi_c_memmap[LINKEDSEMI_C_SRAM].base,
-                                linkedsemi_c_memmap[LINKEDSEMI_C_SRAM].size,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_SRAM0].base,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_SRAM0].size,
                                 kernel_entry, LS_FDT_ADDR);
 }
 

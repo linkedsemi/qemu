@@ -35,6 +35,7 @@
 #include "hw/char/csky_uart.h"
 #include "hw/net/linkedsemi_dwmac.h"
 #include "hw/ssi/dwc_ssi.h"
+#include "hw/i2c/linkedsemi_i2c.h"
 #include "hw/or-irq.h"
 #include "sysemu/blockdev.h"
 #include "hw/riscv/boot.h"
@@ -48,6 +49,7 @@
 #define LINKEDSEMI_C_GMAC_IRQ 101
 #define LINKEDSEMI_C_FWSPI_IRQ 44
 #define LINKEDSEMI_C_UART12_IRQ 71
+#define LINKEDSEMI_C_I2C0_IRQ 45
 
 enum {
     /* Sources 1..240, matching riscv,ndev = <240> in the board DTS */
@@ -106,6 +108,7 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_ROM]          = { 0x0000400000,    1 * MiB },
     [LINKEDSEMI_C_SRAM2]        = { 0x0000600000,    1 * MiB },
     [LINKEDSEMI_C_AXI2SRAM]     = { 0x00B0000000,    128 * MiB },
+    [LINKEDSEMI_C_I2C0]         = { 0x0096002000,    4 * KiB },
 };
 
 static void create_fdt_root(void *fdt)
@@ -428,6 +431,29 @@ static void create_fdt_fwspi(void *fdt, const struct MemMapEntry *mmap,
     g_free(nodename);
 }
 
+static void create_fdt_i2c(void *fdt, const struct MemMapEntry *mmap,
+                            uint32_t plic_phandle)
+{
+    char *nodename = g_strdup_printf("/soc/i2c@%lx",
+                                     (long)mmap[LINKEDSEMI_C_I2C0].base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "linkedsemi,ls-i2c");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_I2C0].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_I2C0].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_I2C0].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_I2C0].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_I2C0_IRQ, 4);
+    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 16000000);
+    qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 1);
+    qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+    g_free(nodename);
+}
+
 static void *create_fdt(RISCVLinkedsemiCState *s,
                         const struct MemMapEntry *mmap,
                         uint64_t mem_size, const char *cmdline)
@@ -459,6 +485,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     core_clk_phandle = create_fdt_fixed_clock(fdt, &phandle);
     create_fdt_gmac(fdt, s, mmap, plic_phandle, core_clk_phandle);
     create_fdt_fwspi(fdt, mmap, plic_phandle, core_clk_phandle);
+    create_fdt_i2c(fdt, mmap, plic_phandle);
 
     g_free(intc_phandles);
     return fdt;
@@ -611,6 +638,10 @@ static void linkedsemi_c_init(MachineState *machine)
                     linkedsemi_c_memmap[LINKEDSEMI_C_GMAC].base);
     sysbus_connect_irq(SYS_BUS_DEVICE(&s->gmac), 0,
                        irqs[LINKEDSEMI_C_GMAC_IRQ]);
+
+    /* Linkedsemi I2C controller */
+    linkedsemi_i2c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I2C0].base,
+                          irqs[LINKEDSEMI_C_I2C0_IRQ], NULL);
 
     /* load/create device tree */
     if (machine->dtb) {

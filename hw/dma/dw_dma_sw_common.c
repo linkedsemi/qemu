@@ -172,126 +172,190 @@ static void dma_txn_info_push(StreamSink *sink, uint8_t *buf, bool eop)
 bool dw_dma_do_single_transfer(dw_dma_state *s, int channel, bool is_burst)
 {
     dw_dma_channel *ch = &s->chan[channel];
-    uint32_t transfer_size;
     uint8_t buffer[MAX_FIFO_SIZE];
     MemTxResult result;
-    uint32_t src_items_to_transfer;
+    uint32_t txn_size;
     bool src_is_peripheral = dw_dma_src_is_peripheral(ch);
     bool dst_is_peripheral = dw_dma_dst_is_peripheral(ch);
+    bool moved = false;
 
-    /* Calculate transfer size */
+    /* Programmed transaction size: one hardware transaction (one
+     * request/acknowledge pair), regardless of how many bus bursts the
+     * internal buffer forces it to be split into. */
     if (ch->tt_fc == DW_DMA_FC_D_M2M) {
         /* Memory-to-memory: use FIFO-based burst */
         uint32_t max_fifo_items = MAX_FIFO_SIZE / ch->src_tr_width;
-        src_items_to_transfer = dw_dma_cal_memory_burst_length(s, ch, max_fifo_items);
-        transfer_size = src_items_to_transfer * ch->src_tr_width;
+
+        txn_size = dw_dma_cal_memory_burst_length(s, ch, max_fifo_items) *
+                   ch->src_tr_width;
     } else {
         /* Peripheral transfers */
         if (is_burst) {
             uint32_t src_burst_size_bytes = ch->src_msize * ch->src_tr_width;
             uint32_t dst_burst_size_bytes = ch->dst_msize * ch->dst_tr_width;
+
             if (src_is_peripheral && dst_is_peripheral) {
-                transfer_size = (src_burst_size_bytes < dst_burst_size_bytes) ?
-                               src_burst_size_bytes : dst_burst_size_bytes;
+                txn_size = MIN(src_burst_size_bytes, dst_burst_size_bytes);
             } else if (src_is_peripheral) {
-                transfer_size = src_burst_size_bytes;
+                txn_size = src_burst_size_bytes;
             } else {
-                transfer_size = dst_burst_size_bytes;
+                txn_size = dst_burst_size_bytes;
             }
         } else {
-            transfer_size = src_is_peripheral ? ch->src_tr_width : ch->dst_tr_width;
+            txn_size = src_is_peripheral ? ch->src_tr_width : ch->dst_tr_width;
         }
     }
 
-    if (transfer_size > MAX_FIFO_SIZE) {
-        transfer_size = MAX_FIFO_SIZE;
-    }
+    /* Process the transaction in FIFO-sized passes: the peripheral still
+     * sees a single transaction, but the internal buffer caps the bytes
+     * moved per pass. */
+    while (txn_size > 0 && ch->block_size > 0) {
+        uint32_t transfer_size = MIN(txn_size, MAX_FIFO_SIZE);
+        uint32_t src_items_to_transfer = transfer_size / ch->src_tr_width;
 
-    src_items_to_transfer = transfer_size / ch->src_tr_width;
-    if (src_items_to_transfer > ch->block_size) {
-        src_items_to_transfer = ch->block_size;
-        transfer_size = src_items_to_transfer * ch->src_tr_width;
-        qemu_log_mask(LOG_GUEST_ERROR, "Transferred bytes exceeds block size!");
-    }
-    if (ch->tt_fc <= DW_DMA_FC_D_P2P) {
-        ch->block_size_cmplt = src_items_to_transfer;
-    }
+        if (src_items_to_transfer == 0) {
+            /* Width mismatch (source wider than destination): a single
+             * destination transaction transfers a partial source item.
+             * Count it as one source item for the block accounting. */
+            src_items_to_transfer = 1;
+        }
+        if (src_items_to_transfer > ch->block_size) {
+            /* Early-terminated burst transaction: clamp to the remaining
+             * block size (normal at the end of a handshake-driven block)
+             * and end the transaction (block_size reaches 0 and the
+             * loop condition exits). */
+            src_items_to_transfer = ch->block_size;
+            transfer_size = src_items_to_transfer * ch->src_tr_width;
+        }
 
-    if (transfer_size == 0 || src_items_to_transfer == 0) {
-        return false;
-    }
+        if (transfer_size == 0 || src_items_to_transfer == 0) {
+            break;
+        }
 
-    ch->current_src_addr = ch->src;
-    ch->current_dest_addr = ch->dest;
+        ch->current_src_addr = ch->src;
+        ch->current_dest_addr = ch->dest;
 
-    /* Perform memory transfer */
-    if (s->target_sink) {
-        RISCVIOPMPTxnInfo info;
-        MemTxAttrs attrs;
-        attrs.requester_id = s->rrid;
+        /* Fill the transfer buffer. A peripheral (FIFO) side is accessed
+         * in SRC_TR_WIDTH-sized beats at its fixed address, one FIFO
+         * entry per beat, matching the per-item bus beats of the real
+         * DMAC (a single wide access would pop only one FIFO entry). */
+        if (src_is_peripheral) {
+            size_t off;
 
-        info.rrid = s->rrid;
-        info.start_addr = ch->src;
-        info.end_addr = info.start_addr + transfer_size;
-        info.stage = 0;
-        dma_txn_info_push(s->target_sink, (uint8_t *)&info, 0);
-        if (address_space_rw(&address_space_memory, ch->src,
-                             attrs, buffer, transfer_size, 0) == MEMTX_OK) {
-            dma_txn_info_push(s->target_sink, (uint8_t *)&info, 1);
-            info.start_addr = ch->dest;
-            info.end_addr = info.start_addr + transfer_size;
-            dma_txn_info_push(s->target_sink, (uint8_t *)&info, 0);
-            if (address_space_rw(&address_space_memory, ch->dest,
-                                 attrs, buffer, transfer_size, 1) == MEMTX_OK) {
+            for (off = 0; off < transfer_size; off += ch->src_tr_width) {
+                size_t chunk = MIN(transfer_size - off, ch->src_tr_width);
+
+                result = dma_memory_read(s->dma_as, ch->src, &buffer[off],
+                                         chunk, MEMTXATTRS_UNSPECIFIED);
+                if (result != MEMTX_OK) {
+                    s->err_int |= (1u << channel);
+                    return false;
+                }
+            }
+        } else {
+            if (s->target_sink) {
+                RISCVIOPMPTxnInfo info;
+                MemTxAttrs attrs;
+
+                attrs.requester_id = s->rrid;
+                info.rrid = s->rrid;
+                info.start_addr = ch->src;
+                info.end_addr = info.start_addr + transfer_size;
+                info.stage = 0;
+                dma_txn_info_push(s->target_sink, (uint8_t *)&info, 0);
+                if (address_space_rw(&address_space_memory, ch->src,
+                                     attrs, buffer, transfer_size, 0) !=
+                    MEMTX_OK) {
+                    s->err_int |= (1u << channel);
+                    return false;
+                }
                 dma_txn_info_push(s->target_sink, (uint8_t *)&info, 1);
             } else {
-                s->err_int |= (1u << channel);
-                return false;
+                result = dma_memory_read(s->dma_as, ch->src, buffer,
+                                         transfer_size,
+                                         MEMTXATTRS_UNSPECIFIED);
+                if (result != MEMTX_OK) {
+                    s->err_int |= (1u << channel);
+                    return false;
+                }
+            }
+        }
+
+        /* Write the buffer out, again per-item on a peripheral side. */
+        if (dst_is_peripheral) {
+            size_t off;
+
+            for (off = 0; off < transfer_size; off += ch->dst_tr_width) {
+                size_t chunk = MIN(transfer_size - off, ch->dst_tr_width);
+
+                result = dma_memory_write(s->dma_as, ch->dest, &buffer[off],
+                                          chunk, MEMTXATTRS_UNSPECIFIED);
+                if (result != MEMTX_OK) {
+                    s->err_int |= (1u << channel);
+                    return false;
+                }
             }
         } else {
-            s->err_int |= (1u << channel);
-            return false;
+            if (s->target_sink) {
+                RISCVIOPMPTxnInfo info;
+                MemTxAttrs attrs;
+
+                attrs.requester_id = s->rrid;
+                info.rrid = s->rrid;
+                info.start_addr = ch->dest;
+                info.end_addr = info.start_addr + transfer_size;
+                info.stage = 0;
+                dma_txn_info_push(s->target_sink, (uint8_t *)&info, 0);
+                if (address_space_rw(&address_space_memory, ch->dest,
+                                     attrs, buffer, transfer_size, 1) !=
+                    MEMTX_OK) {
+                    s->err_int |= (1u << channel);
+                    return false;
+                }
+                dma_txn_info_push(s->target_sink, (uint8_t *)&info, 1);
+            } else {
+                result = dma_memory_write(s->dma_as, ch->dest, buffer,
+                                          transfer_size,
+                                          MEMTXATTRS_UNSPECIFIED);
+                if (result != MEMTX_OK) {
+                    s->err_int |= (1u << channel);
+                    return false;
+                }
+            }
         }
-    } else {
-        result = dma_memory_read(s->dma_as, ch->src, buffer,
-                                transfer_size, MEMTXATTRS_UNSPECIFIED);
-        if (result != MEMTX_OK) {
-            s->err_int |= (1u << channel);
-            return false;
+
+        /* Update addresses based on increment mode */
+        if (ch->sinc == 0) {
+            ch->src += transfer_size;
+        } else if (ch->sinc == 1) {
+            ch->src -= transfer_size;
         }
 
-        result = dma_memory_write(s->dma_as, ch->dest, buffer,
-                                 transfer_size, MEMTXATTRS_UNSPECIFIED);
-        if (result != MEMTX_OK) {
-            s->err_int |= (1u << channel);
-            return false;
+        if (ch->dinc == 0) {
+            ch->dest += transfer_size;
+        } else if (ch->dinc == 1) {
+            ch->dest -= transfer_size;
         }
-    }
 
-    /* Update addresses based on increment mode */
-    if (ch->sinc == 0) {
-        ch->src += transfer_size;
-    } else if (ch->sinc == 1) {
-        ch->src -= transfer_size;
+        ch->block_size -= src_items_to_transfer;
+        if (ch->tt_fc <= DW_DMA_FC_D_P2P) {
+            ch->block_size_cmplt += src_items_to_transfer;
+        }
+        moved = true;
+        txn_size -= transfer_size;
     }
-
-    if (ch->dinc == 0) {
-        ch->dest += transfer_size;
-    } else if (ch->dinc == 1) {
-        ch->dest -= transfer_size;
-    }
-
-    ch->block_size -= src_items_to_transfer;
 
     /* Set transaction completion interrupts for peripheral transfers */
-    if (src_is_peripheral) {
-        s->srctran_int |= (1u << channel);
-    }
-    if (dst_is_peripheral) {
-        s->dsttran_int |= (1u << channel);
+    if (moved) {
+        if (src_is_peripheral) {
+            s->srctran_int |= (1u << channel);
+        }
+        if (dst_is_peripheral) {
+            s->dsttran_int |= (1u << channel);
+        }
     }
 
-    return true;
+    return moved;
 }
 
 void dw_dma_do_transfer(dw_dma_state *s, int channel)

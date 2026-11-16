@@ -40,13 +40,22 @@ typedef struct dw_dma_bus_ops dw_dma_bus_ops;
 #define DW_DMA_FC_P_M2P     0x6   /* Peripheral FC: Memory-to-Peripheral */
 #define DW_DMA_FC_DP_P2P    0x7   /* Destination Peripheral FC: Peripheral-to-Peripheral */
 
+/* Virtual-time delay between a channel-enable write and the
+ * execution of the transfer (see start_pending). */
+#define DW_DMA_START_DELAY_NS 1000
+
+/* Maximum number of hardware handshaking interfaces (DW_ahb_dmac /
+ * DW_axi_dmac databooks: 1..16) */
+#define DW_DMA_MAX_HS_IF 16
+
 /* Channel States */
 typedef enum {
     DW_DMA_CH_DISABLED = 0,
     DW_DMA_CH_ENABLED,
     DW_DMA_CH_SUSPENDED,
     DW_DMA_CH_TRANSFERRING,
-    DW_DMA_CH_COMPLETED
+    DW_DMA_CH_COMPLETED,
+    DW_DMA_CH_HS_WAIT          /* Waiting for hardware handshake requests */
 } dw_dma_channel_state;
 
 typedef struct {
@@ -100,8 +109,8 @@ typedef struct {
     /* Unimplemented feature fields (for register read/write only) */
     bool src_gather_en;              /* Source gather enable (not implemented) */
     bool dst_scatter_en;             /* Destination scatter enable (not implemented) */
-    uint32_t sgr;                    /* Source gather register (not implemented) */
-    uint32_t dsr;                    /* Destination scatter register (not implemented) */
+    uint64_t sgr;                    /* Source gather register (not implemented) */
+    uint64_t dsr;                    /* Destination scatter register (not implemented) */
     bool llp_dst_en;                 /* Destination LLP enable (not implemented) */
     bool llp_src_en;                 /* Source LLP enable (not implemented) */
     uint32_t lms;                    /* LLP Master select (not implemented) */
@@ -113,6 +122,7 @@ typedef struct {
     bool fifo_empty;                 /* FIFO empty (read-only status) */
     uint32_t block_size;             /* Current remaining block size (runtime) */
     uint32_t block_size_cmplt;       /* Current block size done (runtime) */
+    bool lli_last;                   /* Current AXI LLI has LLI_LAST set */
 
     /* Software handshake registers */
     uint32_t sw_hs_src_reg;          /* Per-channel SW handshake source (AXI) */
@@ -157,6 +167,34 @@ typedef struct dw_dma_state {
     uint32_t dsttran_int_mask;
     uint32_t err_int_mask;
     uint32_t status_int;
+
+    /* Hardware handshaking interfaces (see hw/dma/dma-hs.h). NULL when
+     * num_hs_if is zero. */
+    struct DwDmaHsIface {
+        qemu_irq ack;       /* output: transaction complete acknowledge */
+        qemu_irq finish;    /* output: block transfer complete */
+    } *hs_if;
+    uint32_t num_hs_if;
+    /* Device configuration value of num_hs_if, captured at realize and
+     * used to validate incoming migration streams (not migrated) */
+    uint32_t cfg_num_hs_if;
+    /* Input line levels, bit n per handshake interface n */
+    uint32_t hs_req_levels;
+    uint32_t hs_single_levels;
+    uint32_t hs_last_levels;
+    /* Bottom half: executes handshake transactions outside MMIO context
+     * (avoids memory-region re-entrancy with the peripheral). */
+    QEMUBH *hs_bh;
+
+    /* Channels with a pending (asynchronous) start request: the transfer
+     * engine is run from a virtual-clock timer a short while after the
+     * channel-enable MMIO write returns. Real silicon completes
+     * transfers asynchronously; running them inside the write makes the
+     * completion interrupt pile up at the write instant and can trip the
+     * guest driver's status re-check windows (e.g. the dw_dmac "BUG:
+     * Unexpected interrupts pending" diagnostic). */
+    uint32_t start_pending;
+    QEMUTimer start_timer;
 
     /* Channels - fixed array, actual number determined by num_channels */
     dw_dma_channel chan[16];  /* Maximum 16 channels (for AXI) */

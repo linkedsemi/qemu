@@ -34,11 +34,8 @@
 #include "hw/char/csky_uart.h"
 #include "hw/net/linkedsemi_dwmac.h"
 #include "hw/ssi/dwc_ssi.h"
-<<<<<<< HEAD
 #include "hw/i2c/linkedsemi_i2c.h"
-=======
 #include "hw/dma/dma-hs.h"
->>>>>>> origin/feat-linkedsemi_c
 #include "hw/or-irq.h"
 #include "sysemu/blockdev.h"
 #include "hw/riscv/boot.h"

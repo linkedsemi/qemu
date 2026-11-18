@@ -175,6 +175,7 @@ config RISCV_LINKEDSEMI_C
     select CSKY_UART
     select DWC_SSI
     select LINKEDSEMI_DWMAC
+    select LINKEDSEMI_I2C
     select OR_IRQ
     select RISCV_ACLINT
     select SIFIVE_PLIC

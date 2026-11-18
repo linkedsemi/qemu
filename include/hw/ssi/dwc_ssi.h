@@ -64,6 +64,10 @@ struct DwcSsiState {
     qemu_irq *cs_lines;
     qemu_irq irqs[DWC_SSI_IRQ_COUNT];
 
+    /* External DMA handshake interface lines (SSIC_HAS_DMA == 1) */
+    qemu_irq dma_tx_req, dma_tx_single;
+    qemu_irq dma_rx_req, dma_rx_single;
+
     Fifo32 tx_fifo;
     Fifo32 rx_fifo;
     uint32_t regs[DWC_SSI_NUM_REGS];

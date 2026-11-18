@@ -25,7 +25,6 @@
 #include "hw/sysbus.h"
 #include "sysemu/sysemu.h"
 #include "hw/boards.h"
-#include "hw/loader.h"
 #include "exec/address-spaces.h"
 #include "qemu/error-report.h"
 #include "hw/riscv/riscv_hart.h"
@@ -35,11 +34,14 @@
 #include "hw/char/csky_uart.h"
 #include "hw/net/linkedsemi_dwmac.h"
 #include "hw/ssi/dwc_ssi.h"
+<<<<<<< HEAD
 #include "hw/i2c/linkedsemi_i2c.h"
+=======
+#include "hw/dma/dma-hs.h"
+>>>>>>> origin/feat-linkedsemi_c
 #include "hw/or-irq.h"
 #include "sysemu/blockdev.h"
 #include "hw/riscv/boot.h"
-#include "hw/riscv/numa.h"
 #include "hw/riscv/linkedsemi_c.h"
 #include "sysemu/device_tree.h"
 
@@ -48,6 +50,8 @@
 
 #define LINKEDSEMI_C_GMAC_IRQ 101
 #define LINKEDSEMI_C_FWSPI_IRQ 44
+#define LINKEDSEMI_C_AHB_DMA_IRQ 47
+#define LINKEDSEMI_C_AXI_DMA_IRQ 50
 #define LINKEDSEMI_C_UART12_IRQ 71
 #define LINKEDSEMI_C_I2C0_IRQ 45
 
@@ -93,10 +97,10 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_CLINT]        = { 0x4004000000,    64 * KiB },
     [LINKEDSEMI_C_UART12]       = { 0x009600e000,    4 * KiB },
     [LINKEDSEMI_C_FWSPI]        = { 0x0061000000,    4 * KiB },
-    /*
-    [LINKEDSEMI_C_SDHCI]        = { 0x0092000000,    16 * KiB },
     [LINKEDSEMI_C_AHB_DMA]      = { 0x0001200000,    16 * KiB },
     [LINKEDSEMI_C_AXI_DMA]      = { 0x0065100000,    16 * KiB },
+    /*
+    [LINKEDSEMI_C_SDHCI]        = { 0x0092000000,    16 * KiB },
     [LINKEDSEMI_C_CPU0_SYSCON]  = { 0x0001300000,    4 * KiB },
     [LINKEDSEMI_C_CPU1_SYSCON]  = { 0x0060500000,    4 * KiB },
     [LINKEDSEMI_C_PIPE_SYSCON]  = { 0x0090928000,    4 * KiB },
@@ -398,7 +402,8 @@ static void create_fdt_gmac(void *fdt, RISCVLinkedsemiCState *s,
 }
 
 static void create_fdt_fwspi(void *fdt, const struct MemMapEntry *mmap,
-                             uint32_t plic_phandle, uint32_t clk_phandle)
+                             uint32_t plic_phandle, uint32_t clk_phandle,
+                             uint32_t ahb_dma_phandle)
 {
     char *nodename = g_strdup_printf("/soc/spi@%lx",
                                      (long)mmap[LINKEDSEMI_C_FWSPI].base);
@@ -418,6 +423,13 @@ static void create_fdt_fwspi(void *fdt, const struct MemMapEntry *mmap,
     qemu_fdt_setprop_cell(fdt, nodename, "num-cs", 2);
     qemu_fdt_setprop_cell(fdt, nodename, "reg-io-width", 4);
     qemu_fdt_setprop_cell(fdt, nodename, "clocks", clk_phandle);
+    /* RX DMA on handshake interface 1, TX DMA on handshake interface 0
+     * (matches the dma_handshake_connect() wiring in the machine init) */
+    qemu_fdt_setprop_cells(fdt, nodename, "dmas",
+                           ahb_dma_phandle, 1, 0, 0,
+                           ahb_dma_phandle, 0, 0, 0);
+    qemu_fdt_setprop(fdt, nodename, "dma-names", "rx\0tx",
+                     sizeof("rx\0tx"));
     qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 1);
     qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
     qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
@@ -454,13 +466,88 @@ static void create_fdt_i2c(void *fdt, const struct MemMapEntry *mmap,
     g_free(nodename);
 }
 
+
+static uint32_t create_fdt_ahb_dma(void *fdt, const struct MemMapEntry *mmap,
+                                   uint32_t plic_phandle, uint32_t *phandle)
+{
+    char *nodename = g_strdup_printf("/soc/dma-controller@%lx",
+                                     (long)mmap[LINKEDSEMI_C_AHB_DMA].base);
+    uint32_t dma_phandle = ++(*phandle);
+
+    /* AHB DMA: Synopsys DW_ahb_dmac (dw_dmac driver, snps,dma-spear1340) */
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible",
+                            "snps,dma-spear1340");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_AHB_DMA].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_AHB_DMA].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_AHB_DMA].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_AHB_DMA].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    /* thead,c900-plic: #interrupt-cells = 2 (<source flags>), level-high */
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_AHB_DMA_IRQ, 0x4);
+    qemu_fdt_setprop_cell(fdt, nodename, "#dma-cells", 3);
+    qemu_fdt_setprop_cell(fdt, nodename, "dma-masters", 1);
+    qemu_fdt_setprop_cell(fdt, nodename, "dma-channels", 8);
+    qemu_fdt_setprop_cell(fdt, nodename, "chan_allocation_order", 0);
+    qemu_fdt_setprop_cell(fdt, nodename, "chan_priority", 0);
+    qemu_fdt_setprop_cell(fdt, nodename, "block_size", 0x7ff);
+    qemu_fdt_setprop_cell(fdt, nodename, "data-width", 4);
+    qemu_fdt_setprop_cells(fdt, nodename, "multi-block",
+                           1, 1, 1, 1, 1, 1, 1, 1);
+    qemu_fdt_setprop_cells(fdt, nodename, "snps,max-burst-len",
+                           8, 8, 8, 8, 8, 8, 8, 8);
+    qemu_fdt_setprop_cell(fdt, nodename, "phandle", dma_phandle);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+    g_free(nodename);
+
+    return dma_phandle;
+}
+
+static void create_fdt_axi_dma(void *fdt, const struct MemMapEntry *mmap,
+                               uint32_t plic_phandle, uint32_t clk_phandle)
+{
+    char *nodename = g_strdup_printf("/soc/dma-controller@%lx",
+                                     (long)mmap[LINKEDSEMI_C_AXI_DMA].base);
+
+    /* AXI DMA: Synopsys DW_axi_dmac (dw-axi-dmac driver, snps,axi-dma-1.01a) */
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible",
+                            "snps,axi-dma-1.01a");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_AXI_DMA].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_AXI_DMA].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_AXI_DMA].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_AXI_DMA].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    /* thead,c900-plic: #interrupt-cells = 2 (<source flags>), level-high */
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_AXI_DMA_IRQ, 0x4);
+    qemu_fdt_setprop_cells(fdt, nodename, "clocks",
+                           clk_phandle, clk_phandle);
+    qemu_fdt_setprop(fdt, nodename, "clock-names", "core-clk\0cfgr-clk",
+                     sizeof("core-clk\0cfgr-clk"));
+    qemu_fdt_setprop_cell(fdt, nodename, "#dma-cells", 1);
+    qemu_fdt_setprop_cell(fdt, nodename, "dma-channels", 8);
+    qemu_fdt_setprop_cells(fdt, nodename, "snps,block-size",
+                           2048, 2048, 2048, 2048, 2048, 2048, 2048, 2048);
+    qemu_fdt_setprop_cells(fdt, nodename, "snps,priority",
+                           0, 1, 2, 3, 4, 5, 6, 7);
+    qemu_fdt_setprop_cell(fdt, nodename, "snps,dma-masters", 1);
+    qemu_fdt_setprop_cell(fdt, nodename, "snps,data-width", 3);
+    qemu_fdt_setprop_cell(fdt, nodename, "snps,axi-max-burst-len", 4);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+    g_free(nodename);
+}
+
 static void *create_fdt(RISCVLinkedsemiCState *s,
                         const struct MemMapEntry *mmap,
                         uint64_t mem_size, const char *cmdline)
 {
     MachineState *mc = MACHINE(s);
     uint32_t phandle = 1;
-    uint32_t plic_phandle, core_clk_phandle;
+    uint32_t plic_phandle, core_clk_phandle, ahb_dma_phandle;
     uint32_t *intc_phandles;
     g_autofree char *stdout_path = NULL;
     void *fdt;
@@ -484,7 +571,10 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
 
     core_clk_phandle = create_fdt_fixed_clock(fdt, &phandle);
     create_fdt_gmac(fdt, s, mmap, plic_phandle, core_clk_phandle);
-    create_fdt_fwspi(fdt, mmap, plic_phandle, core_clk_phandle);
+    ahb_dma_phandle = create_fdt_ahb_dma(fdt, mmap, plic_phandle, &phandle);
+    create_fdt_fwspi(fdt, mmap, plic_phandle, core_clk_phandle,
+                     ahb_dma_phandle);
+    create_fdt_axi_dma(fdt, mmap, plic_phandle, core_clk_phandle);
     create_fdt_i2c(fdt, mmap, plic_phandle);
 
     g_free(intc_phandles);
@@ -626,6 +716,38 @@ static void linkedsemi_c_init(MachineState *machine)
     ssi_realize_and_unref(fwspi_flash, fwspi_bus, &error_fatal);
     qdev_connect_gpio_out_named(fwspi, "cs", 0,
                                 qdev_get_gpio_in_named(fwspi_flash, SSI_GPIO_CS, 0));
+
+    /* AHB DMA: Synopsys DW_ahb_dmac (8 channels, 8 handshake interfaces;
+     * only 0/1 are wired so far, to the FWSPI TX/RX) */
+    DeviceState *ahb_dma = qdev_new("dw_dma_sw_ahb");
+    qdev_prop_set_uint32(ahb_dma, "num-hs-if", 8);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(ahb_dma), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(ahb_dma), 0,
+                    linkedsemi_c_memmap[LINKEDSEMI_C_AHB_DMA].base);
+    sysbus_connect_irq(SYS_BUS_DEVICE(ahb_dma), 0,
+                       irqs[LINKEDSEMI_C_AHB_DMA_IRQ]);
+    sysbus_connect_irq(SYS_BUS_DEVICE(ahb_dma), 1,
+                       irqs[LINKEDSEMI_C_AHB_DMA_IRQ]);
+
+    /* Wire the FWSPI TX/RX DMA handshakes to AHB DMA interfaces 0/1 */
+    dma_handshake_connect(ahb_dma, 0, fwspi,
+                          "dma-tx-req", "dma-tx-single", NULL,
+                          "dma-tx-ack", NULL);
+    dma_handshake_connect(ahb_dma, 1, fwspi,
+                          "dma-rx-req", "dma-rx-single", NULL,
+                          "dma-rx-ack", NULL);
+
+    /* AXI DMA: Synopsys DW_axi_dmac (8 channels, 8 handshake interfaces;
+     * none wired so far) */
+    DeviceState *axi_dma = qdev_new("dw_dma_sw_axi");
+    qdev_prop_set_uint32(axi_dma, "num-hs-if", 8);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(axi_dma), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(axi_dma), 0,
+                    linkedsemi_c_memmap[LINKEDSEMI_C_AXI_DMA].base);
+    sysbus_connect_irq(SYS_BUS_DEVICE(axi_dma), 0,
+                       irqs[LINKEDSEMI_C_AXI_DMA_IRQ]);
+    sysbus_connect_irq(SYS_BUS_DEVICE(axi_dma), 1,
+                       irqs[LINKEDSEMI_C_AXI_DMA_IRQ]);
 
     sifive_test_create(linkedsemi_c_memmap[LINKEDSEMI_C_TEST].base);
 

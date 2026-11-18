@@ -21,12 +21,15 @@
  */
 
 #include "qemu/osdep.h"
+#include "qapi/error.h"
 #include "hw/sysbus.h"
 #include "hw/qdev-properties.h"
 #include "qemu/log.h"
 #include "migration/vmstate.h"
+#include "sysemu/dma.h"
 #include "hw/dma/dw_dma_sw.h"
 #include "hw/dma/dw_dma_sw_common.h"
+#include "hw/dma/dma-hs.h"
 #include "target/riscv/cpu.h"
 
 #define TYPE_DW_DMA_SW_AXI   "dw_dma_sw_axi"
@@ -161,7 +164,7 @@
 #define DW_DMA_CFG2_CH_PRIOR_MASK  0x1F /* 5-bit mask */
 
 /* Channel Status Register */
-#define DW_DMA_STATUS_CMPLTD_BLK_TFR_SIZE_MASK  0x1FFFF
+#define DW_DMA_STATUS_CMPLTD_BLK_TFR_SIZE_MASK  0x3FFFFF
 
 #define DW_DMA_CHEN2_CH1_16_EN_SHIFT      0   /* Bits 0-15: CH1_EN ~ CH16_EN */
 #define DW_DMA_CHEN2_CH1_16_EN_WE_SHIFT   16  /* Bits 16-31: CH1_EN_WE ~ CH16_EN_WE */
@@ -382,6 +385,7 @@ static const VMStateDescription vmstate_dw_dma_channel_axi = {
 
         /* Transfer type and flow control */
         VMSTATE_UINT32(tt_fc, dw_dma_channel),
+        VMSTATE_BOOL(lli_last, dw_dma_channel),
 
         /* Handshake configuration */
         VMSTATE_BOOL(hs_sel_src, dw_dma_channel),
@@ -416,8 +420,8 @@ static const VMStateDescription vmstate_dw_dma_channel_axi = {
         /* Unimplemented feature fields (for register read/write only) */
         VMSTATE_BOOL(src_gather_en, dw_dma_channel),
         VMSTATE_BOOL(dst_scatter_en, dw_dma_channel),
-        VMSTATE_UINT32(sgr, dw_dma_channel),
-        VMSTATE_UINT32(dsr, dw_dma_channel),
+        VMSTATE_UINT64(sgr, dw_dma_channel),
+        VMSTATE_UINT64(dsr, dw_dma_channel),
         VMSTATE_BOOL(llp_dst_en, dw_dma_channel),
         VMSTATE_BOOL(llp_src_en, dw_dma_channel),
         VMSTATE_UINT32(lms, dw_dma_channel),
@@ -446,14 +450,35 @@ static const VMStateDescription vmstate_dw_dma_channel_axi = {
     }
 };
 
+static int dw_dma_axi_post_load(void *opaque, int version_id)
+{
+    dw_dma_state *s = opaque;
+
+    /* num_hs_if is device configuration, not state: reject streams from
+     * a differently configured machine (hs_if[] is sized at realize) */
+    if (s->num_hs_if != s->cfg_num_hs_if) {
+        return -EINVAL;
+    }
+    /* GPIO levels are not migrated: re-drive pending handshake
+     * requests so a channel waiting in HS_WAIT can progress */
+    if ((s->hs_req_levels || s->hs_single_levels || s->hs_last_levels) &&
+        s->hs_bh) {
+        qemu_bh_schedule(s->hs_bh);
+    }
+    return 0;
+}
+
 static const VMStateDescription vmstate_dw_dma_axi = {
     .name = TYPE_DW_DMA_SW_AXI,
-    .version_id = 1,
-    .minimum_version_id = 1,
+    .version_id = 2,
+    .minimum_version_id = 2,
+    .post_load = dw_dma_axi_post_load,
     .fields = (VMStateField[]) {
         /* Global DMA controller state */
         VMSTATE_INT32(dma_enable, dw_dma_state),
         VMSTATE_INT32(int_en, dw_dma_state),
+        VMSTATE_UINT32(start_pending, dw_dma_state),
+        VMSTATE_TIMER(start_timer, dw_dma_state),
 
         /* Interrupt management */
         VMSTATE_UINT32(tfr_int, dw_dma_state),
@@ -476,11 +501,14 @@ static const VMStateDescription vmstate_dw_dma_axi = {
         VMSTATE_UINT64(common_int_status, dw_dma_state),
 
         /* Configuration */
-        VMSTATE_UINT32(num_channels, dw_dma_state),
+        VMSTATE_UINT32(num_hs_if, dw_dma_state),
+        VMSTATE_UINT32(hs_req_levels, dw_dma_state),
+        VMSTATE_UINT32(hs_single_levels, dw_dma_state),
+        VMSTATE_UINT32(hs_last_levels, dw_dma_state),
 
-        /* Channels */
-        VMSTATE_STRUCT_VARRAY_UINT32(chan, dw_dma_state, num_channels, 0,
-                                     vmstate_dw_dma_channel_axi, dw_dma_channel),
+        /* Channels (fixed count: a device configuration, not state) */
+        VMSTATE_STRUCT_ARRAY(chan, dw_dma_state, 16, 0,
+                             vmstate_dw_dma_channel_axi, dw_dma_channel),
         VMSTATE_END_OF_LIST()
     }
 };
@@ -762,8 +790,10 @@ static uint64_t dw_dma_axi_read(void *opaque, hwaddr offset, unsigned size)
         case DW_DMA_CHAN_REG_CTL:
             /* Build CTL register from channel fields */
             ret = 0;
-            ret |= (ch->sinc << DW_DMA_CTL_SINC_SHIFT);
-            ret |= (ch->dinc << DW_DMA_CTL_DINC_SHIFT);
+            /* The common code stores 2 for "no change"; the AXI field
+             * is one bit with 1 meaning "no change". */
+            ret |= ((ch->sinc == 2 ? 1 : 0) << DW_DMA_CTL_SINC_SHIFT);
+            ret |= ((ch->dinc == 2 ? 1 : 0) << DW_DMA_CTL_DINC_SHIFT);
             ret |= ((uint64_t)dw_dma_axi_encode_width(ch->src_tr_width) << DW_DMA_CTL_SRC_TR_WIDTH_SHIFT);
             ret |= ((uint64_t)dw_dma_axi_encode_width(ch->dst_tr_width) << DW_DMA_CTL_DST_TR_WIDTH_SHIFT);
             ret |= ((uint64_t)dw_dma_axi_encode_msize(ch->src_msize) << DW_DMA_CTL_SRC_MSIZE_SHIFT);
@@ -1007,6 +1037,425 @@ static uint64_t dw_dma_axi_read(void *opaque, hwaddr offset, unsigned size)
     return ret;
 }
 
+/*
+ * Block chaining transfer (LLI mode). The channel is enabled with CHx_LLP
+ * pointing to the first Linked List Item in memory. Each LLI is 64 bytes,
+ * 64-byte aligned: SAR (64b), DAR (64b), BLOCK_TS (32b, +1 semantics),
+ * LLP (64b), CTL_LO, CTL_HI (LLI_LAST in bit 30), SSTAT, DSTAT,
+ * LLP_STATUS, reserved. One LLI is fetched per block until an LLI with
+ * the LLI_LAST bit set (or a zero LLP pointer) terminates the transfer.
+ *
+ * Blocks involving a peripheral with hardware handshaking suspend after
+ * the LLI is set up and are driven by the handshake bottom half (see
+ * below); memory-only blocks run inline.
+ */
+
+static void dw_dma_axi_hs_wait(dw_dma_state *s, int channel);
+static void dw_dma_axi_start_block(dw_dma_state *s, int channel);
+
+/* Fetch the LLI pointed to by ch->llp and load the block descriptor. */
+static bool dw_dma_axi_fetch_lli(dw_dma_state *s, int channel)
+{
+    dw_dma_channel *ch = &s->chan[channel];
+    uint8_t lli[0x40];
+    uint32_t ctl_lo, ctl_hi;
+
+    if (ch->llp == 0) {
+        return false;
+    }
+    if (dma_memory_read(s->dma_as, ch->llp, lli, sizeof(lli),
+                        MEMTXATTRS_UNSPECIFIED) != MEMTX_OK) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "%s: LLI fetch failed at 0x%" PRIx64 "\n",
+                      __func__, ch->llp);
+        s->err_int |= (1u << channel);
+        ch->chan_enable = 0;
+        ch->state = DW_DMA_CH_COMPLETED;
+        return false;
+    }
+
+    /* Load the block descriptor from the LLI */
+    ch->src = ldq_le_p(lli + 0x00);
+    ch->dest = ldq_le_p(lli + 0x08);
+    ch->llp = ldq_le_p(lli + 0x18);
+    ctl_lo = ldl_le_p(lli + 0x20);
+    ctl_hi = ldl_le_p(lli + 0x24);
+    ch->lli_last = (ctl_hi & (DW_DMA_CTL_SHADOWREG_OR_LLI_LAST >> 32)) != 0;
+
+    /* BLOCK_TS: the block size is BLOCK_TS + 1 data items */
+    ch->block_ts = ldl_le_p(lli + 0x10) & 0x3FFFFF;
+    ch->block_size = ch->block_ts + 1;
+
+    /* Parse CTL_LO */
+    /* AXI encodes SINC/DINC on one bit: 0 = increment, 1 = no change.
+     * The shared transfer code uses the AHB convention (2 = no change). */
+    ch->sinc = (ctl_lo >> DW_DMA_CTL_SINC_SHIFT) & 0x1 ? 2 : 0;
+    ch->dinc = (ctl_lo >> DW_DMA_CTL_DINC_SHIFT) & 0x1 ? 2 : 0;
+    ch->src_tr_width = dw_dma_axi_decode_width((ctl_lo >> DW_DMA_CTL_SRC_TR_WIDTH_SHIFT) & 0x7);
+    ch->dst_tr_width = dw_dma_axi_decode_width((ctl_lo >> DW_DMA_CTL_DST_TR_WIDTH_SHIFT) & 0x7);
+    ch->src_msize = dw_dma_axi_decode_msize((ctl_lo >> DW_DMA_CTL_SRC_MSIZE_SHIFT) & 0xF);
+    ch->dst_msize = dw_dma_axi_decode_msize((ctl_lo >> DW_DMA_CTL_DST_MSIZE_SHIFT) & 0xF);
+
+    return true;
+}
+
+/* Terminate the transfer: raise TFR and disable the channel. */
+static void dw_dma_axi_finish_transfer(dw_dma_state *s, int channel)
+{
+    dw_dma_channel *ch = &s->chan[channel];
+
+    s->tfr_int |= (1u << channel);
+    ch->chan_enable = 0;
+    ch->state = DW_DMA_CH_COMPLETED;
+    dw_dma_axi_update_int(s);
+}
+
+/* Set up and run the next LLI block (or wait for a handshake request). */
+static void dw_dma_axi_start_block(dw_dma_state *s, int channel)
+{
+    dw_dma_channel *ch = &s->chan[channel];
+
+    ch->block_size_cmplt = 0;
+
+    for (;;) {
+        bool src_periph, dst_periph;
+
+        ch->state = DW_DMA_CH_TRANSFERRING;
+        if (!dw_dma_axi_fetch_lli(s, channel)) {
+            /* Fetch error (already reported) or no LLI */
+            dw_dma_axi_update_int(s);
+            return;
+        }
+
+        src_periph = dw_dma_src_is_peripheral(ch);
+        dst_periph = dw_dma_dst_is_peripheral(ch);
+
+        if (src_periph && dst_periph) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "%s: P2P blocks not supported\n", __func__);
+            s->err_int |= (1u << channel);
+            ch->chan_enable = 0;
+            ch->state = DW_DMA_CH_COMPLETED;
+            dw_dma_axi_update_int(s);
+            return;
+        }
+
+        if (s->num_hs_if > 0 &&
+            ((src_periph && !ch->hs_sel_src) ||
+             (dst_periph && !ch->hs_sel_dst))) {
+            /* Hardware handshaking: wait for the peripheral requests */
+            dw_dma_axi_hs_wait(s, channel);
+            return;
+        }
+
+        if (src_periph || dst_periph) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "%s: peripheral LLI blocks without hardware "
+                          "handshaking not supported\n", __func__);
+            s->err_int |= (1u << channel);
+            ch->chan_enable = 0;
+            ch->state = DW_DMA_CH_COMPLETED;
+            dw_dma_axi_update_int(s);
+            return;
+        }
+
+        /* Memory-only block: run it inline */
+        while (ch->block_size > 0) {
+            if (!dw_dma_do_single_transfer(s, channel, true)) {
+                /* Memory error, err_int already set */
+                ch->chan_enable = 0;
+                ch->state = DW_DMA_CH_COMPLETED;
+                dw_dma_axi_update_int(s);
+                return;
+            }
+        }
+
+        s->block_int |= (1u << channel);
+
+        if (ch->lli_last || (ch->llp & ~0x3F) == 0) {
+            dw_dma_axi_finish_transfer(s, channel);
+            return;
+        }
+        /* ch->llp already points at the next LLI */
+    }
+}
+
+/* ---- Hardware handshaking (same protocol as the AHBDMAC) ---- */
+
+static void dw_dma_axi_hs_wait(dw_dma_state *s, int channel)
+{
+    dw_dma_channel *ch = &s->chan[channel];
+
+    if (s->num_hs_if == 0) {
+        /* No hardware handshaking interfaces: the transfer can never
+         * progress. Treat it as a guest programming error. */
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "%s: hardware handshaking requested but no handshake "
+                      "interfaces are configured\n", __func__);
+        s->err_int |= (1u << channel);
+        ch->chan_enable = 0;
+        ch->state = DW_DMA_CH_COMPLETED;
+        dw_dma_axi_update_int(s);
+        return;
+    }
+
+    ch->state = DW_DMA_CH_HS_WAIT;
+    dw_dma_axi_update_int(s);
+    qemu_bh_schedule(s->hs_bh);
+}
+
+/* The SRC_PER/DEST_PER field width tracks DMAX_NUM_HS_IF: clamp guest
+ * selections beyond the configured interfaces, which could otherwise
+ * stall the channel forever. */
+/* The SRC_PER/DEST_PER field width tracks DMAX_NUM_HS_IF: with N
+ * interfaces the field is ceil(log2(N)) bits wide and the hardware
+ * truncates the written value (a selection beyond the configured range
+ * never matches and is reported). Without any interface the fields do
+ * not exist (read back 0). */
+static void dw_dma_axi_clamp_hs_per(dw_dma_state *s, int channel)
+{
+    dw_dma_channel *ch = &s->chan[channel];
+    uint32_t per_mask;
+
+    if (s->num_hs_if == 0) {
+        ch->src_per = 0;
+        ch->dest_per = 0;
+        return;
+    }
+    per_mask = (s->num_hs_if & (s->num_hs_if - 1)) ?
+               0xF : s->num_hs_if - 1;
+    if (ch->src_per >= s->num_hs_if) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "%s: SRC_PER %u exceeds the %u handshake "
+                      "interfaces (truncated)\n",
+                      __func__, ch->src_per, s->num_hs_if);
+    }
+    ch->src_per &= per_mask;
+    if (ch->dest_per >= s->num_hs_if) {
+        qemu_log_mask(LOG_GUEST_ERROR,
+                      "%s: DEST_PER %u exceeds the %u handshake "
+                      "interfaces (truncated)\n",
+                      __func__, ch->dest_per, s->num_hs_if);
+    }
+    ch->dest_per &= per_mask;
+}
+
+/* Execute one transaction (burst or single) for a channel waiting on
+ * handshake interface n, then assert the acknowledge. */
+static void dw_dma_axi_hs_transaction(dw_dma_state *s, int channel, int n)
+{
+    dw_dma_channel *ch = &s->chan[channel];
+    bool in_single = dw_dma_in_single_transaction_region(ch);
+    bool req = s->hs_req_levels & (1u << n);
+    /* In the Single Transaction Region a burst request takes priority
+     * over the single line; the single line alone drives the remaining
+     * transactions when no burst is requested. */
+    bool single = in_single && (s->hs_single_levels & (1u << n)) && !req;
+    bool done;
+
+    ch->state = DW_DMA_CH_TRANSFERRING;
+    done = dw_dma_do_single_transfer(s, channel, !single);
+    if (!done) {
+        /* Memory error, err_int already set */
+        ch->chan_enable = 0;
+        ch->state = DW_DMA_CH_COMPLETED;
+        dw_dma_axi_update_int(s);
+        return;
+    }
+
+    qemu_set_irq(s->hs_if[n].ack, 1);
+
+    if (ch->block_size == 0) {
+        /* Block complete: pulse finish, then advance or terminate */
+        qemu_set_irq(s->hs_if[n].finish, 1);
+        qemu_set_irq(s->hs_if[n].finish, 0);
+        s->block_int |= (1u << channel);
+        if (ch->lli_last || (ch->llp & ~0x3F) == 0) {
+            dw_dma_axi_finish_transfer(s, channel);
+        } else {
+            dw_dma_axi_start_block(s, channel);
+        }
+        return;
+    }
+
+    dw_dma_axi_hs_wait(s, channel);
+}
+
+/* Handshake bottom half: run one transaction per asserted request level,
+ * iterating while progress is made. Running the transactions here, and
+ * not from the GPIO input handler, avoids re-entering the peripheral's
+ * MMIO region while it is already being accessed. */
+static void dw_dma_axi_hs_bh(void *opaque)
+{
+    dw_dma_state *s = opaque;
+    int n, channel;
+    bool progress;
+
+    do {
+        progress = false;
+        for (n = 0; n < s->num_hs_if; n++) {
+            bool req = s->hs_req_levels & (1u << n);
+            bool single = s->hs_single_levels & (1u << n);
+
+            if (!req && !single) {
+                continue;
+            }
+            for (channel = 0; channel < s->num_channels; channel++) {
+                dw_dma_channel *ch = &s->chan[channel];
+                bool src_match, dst_match;
+
+                if (ch->state != DW_DMA_CH_HS_WAIT || !ch->chan_enable) {
+                    continue;
+                }
+                src_match = dw_dma_src_is_peripheral(ch) && !ch->hs_sel_src &&
+                            ch->src_per == n;
+                dst_match = dw_dma_dst_is_peripheral(ch) && !ch->hs_sel_dst &&
+                            ch->dest_per == n;
+                if (!src_match && !dst_match) {
+                    continue;
+                }
+                /* Outside the Single Transaction Region the DMAC responds
+                 * to burst requests only. */
+                if (!req && !dw_dma_in_single_transaction_region(ch)) {
+                    continue;
+                }
+                dw_dma_axi_hs_transaction(s, channel, n);
+                progress = true;
+                break;
+            }
+        }
+    } while (progress);
+}
+
+static void dw_dma_axi_hs_req(void *opaque, int n, int level)
+{
+    dw_dma_state *s = opaque;
+    uint32_t mask = 1u << n;
+
+    if (!!(s->hs_req_levels & mask) == !!level) {
+        return;
+    }
+    if (level) {
+        s->hs_req_levels |= mask;
+        qemu_bh_schedule(s->hs_bh);
+    } else {
+        s->hs_req_levels &= ~mask;
+        /* Peripheral deasserted the request: drop the acknowledge */
+        qemu_set_irq(s->hs_if[n].ack, 0);
+    }
+}
+
+static void dw_dma_axi_hs_single(void *opaque, int n, int level)
+{
+    dw_dma_state *s = opaque;
+    uint32_t mask = 1u << n;
+
+    if (!!(s->hs_single_levels & mask) == !!level) {
+        return;
+    }
+    if (level) {
+        s->hs_single_levels |= mask;
+        /* In the Single Transaction Region the single line alone can
+         * drive transactions: wake the channel. */
+        qemu_bh_schedule(s->hs_bh);
+    } else {
+        s->hs_single_levels &= ~mask;
+        qemu_set_irq(s->hs_if[n].ack, 0);
+    }
+}
+
+static void dw_dma_axi_hs_last(void *opaque, int n, int level)
+{
+    dw_dma_state *s = opaque;
+
+    if (level) {
+        s->hs_last_levels |= 1u << n;
+    } else {
+        s->hs_last_levels &= ~(1u << n);
+    }
+}
+
+/* Run the transfers whose start was requested via CH_EN. Executing
+ * them from the virtual-clock timer, after the MMIO write has returned,
+ * mirrors the asynchronous completion of real silicon (see
+ * start_pending in dw_dma_state). */
+static void dw_dma_axi_start_timer(void *opaque)
+{
+    dw_dma_state *s = opaque;
+    uint32_t pending = s->start_pending;
+    int i;
+
+    for (i = 0; i < s->num_channels; i++) {
+        dw_dma_channel *ch = &s->chan[i];
+
+        if (!(pending & (1u << i))) {
+            continue;
+        }
+        /* The channel may have been disabled in between */
+        if (!ch->chan_enable) {
+            s->start_pending &= ~(1u << i);
+            continue;
+        }
+        /* Suspended: keep the start pending; the resume path re-arms
+         * the timer */
+        if (ch->ch_susp) {
+            continue;
+        }
+        s->start_pending &= ~(1u << i);
+        if (ch->llp != 0) {
+            dw_dma_axi_start_block(s, i);
+        } else if ((dw_dma_src_is_peripheral(ch) && !ch->hs_sel_src) ||
+                   (dw_dma_dst_is_peripheral(ch) && !ch->hs_sel_dst)) {
+            /* Register-programmed block with hardware handshaking:
+             * wait for requests (the AHB-equivalent path) */
+            dw_dma_axi_hs_wait(s, i);
+        } else {
+            dw_dma_do_transfer(s, i);
+        }
+    }
+    dw_dma_axi_update_int(s);
+}
+
+/* Unified suspend/resume via DMAC_ChEnReg.CH_SUSP (databook 6.2.1.4):
+ * a channel waiting for handshake requests pauses between transactions
+ * and resumes in place (no LLI refetch, current block progress kept); a
+ * channel that has not started yet keeps its start pending. */
+static void dw_dma_axi_set_suspended(dw_dma_state *s, int channel, bool susp)
+{
+    dw_dma_channel *ch = &s->chan[channel];
+
+    if (susp) {
+        if (ch->ch_susp) {
+            return;
+        }
+        ch->ch_susp = true;
+        if (ch->chan_enable && ch->state == DW_DMA_CH_HS_WAIT) {
+            ch->state = DW_DMA_CH_SUSPENDED;
+        }
+    } else {
+        if (!ch->ch_susp) {
+            return;
+        }
+        ch->ch_susp = false;
+        if (!ch->chan_enable) {
+            return;
+        }
+        if (ch->state == DW_DMA_CH_SUSPENDED) {
+            /* Resume a handshake-driven channel in place */
+            ch->state = DW_DMA_CH_HS_WAIT;
+            if (s->hs_bh) {
+                qemu_bh_schedule(s->hs_bh);
+            }
+        } else if (ch->state == DW_DMA_CH_ENABLED) {
+            /* The start was postponed while suspended: re-arm it */
+            s->start_pending |= (1u << channel);
+            timer_mod(&s->start_timer,
+                      qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                      DW_DMA_START_DELAY_NS);
+        }
+    }
+}
+
 /* Handle CHEN2 register write operations */
 static void dw_dma_axi_handle_chen2_write(dw_dma_state *s, hwaddr offset,
                                           uint64_t value, unsigned size)
@@ -1052,31 +1501,30 @@ static void dw_dma_axi_handle_chen2_write(dw_dma_state *s, hwaddr offset,
                 if (en & (1 << i)) {
                     s->chan[i].chan_enable = 1;
                     s->chan[i].state = DW_DMA_CH_ENABLED;
-                    dw_dma_do_transfer(s, i);
+                    /* The completed-block-size counter covers the
+                     * block about to run (databook: cleared on
+                     * channel enable) */
+                    s->chan[i].block_size_cmplt = 0;
+                    /* Start asynchronously from the virtual-clock
+                     * timer so the completion does not land inside the
+                     * MMIO write itself (see start_pending). */
+                    s->start_pending |= (1u << i);
+                    timer_mod(&s->start_timer,
+                              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                              DW_DMA_START_DELAY_NS);
                 } else {
                     s->chan[i].chan_enable = 0;
                     s->chan[i].state = DW_DMA_CH_DISABLED;
+                    /* Cancel a start that has not run yet; disable
+                     * also clears CH_SUSP (databook 6.2.1.4) */
+                    s->start_pending &= ~(1u << i);
+                    s->chan[i].ch_susp = false;
                 }
             }
 
             /* Handle channel suspend/resume */
             if (susp_we & (1 << i)) {
-                if (susp & (1 << i)) {
-                    /* Request channel suspend */
-                    if (s->chan[i].chan_enable) {
-                        s->chan[i].ch_susp = true;
-                        if (s->chan[i].state != DW_DMA_CH_SUSPENDED) {
-                            s->chan[i].state = DW_DMA_CH_SUSPENDED;
-                        }
-                    }
-                } else {
-                    /* Clear channel suspend (resume) */
-                    s->chan[i].ch_susp = false;
-                    if (s->chan[i].chan_enable && s->chan[i].state == DW_DMA_CH_SUSPENDED) {
-                        s->chan[i].state = DW_DMA_CH_ENABLED;
-                        dw_dma_do_transfer(s, i);
-                    }
-                }
+                dw_dma_axi_set_suspended(s, i, (susp & (1 << i)) != 0);
             }
 
             /* Handle channel abort */
@@ -1115,10 +1563,14 @@ static void dw_dma_axi_handle_chen2_write(dw_dma_state *s, hwaddr offset,
                     if (group_en & (1U << i)) {
                         s->chan[ch_idx].chan_enable = 1;
                         s->chan[ch_idx].state = DW_DMA_CH_ENABLED;
-                        dw_dma_do_transfer(s, ch_idx);
+                        s->start_pending |= (1u << ch_idx);
+                        timer_mod(&s->start_timer,
+                                  qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                  DW_DMA_START_DELAY_NS);
                     } else {
                         s->chan[ch_idx].chan_enable = 0;
                         s->chan[ch_idx].state = DW_DMA_CH_DISABLED;
+                        s->start_pending &= ~(1u << ch_idx);
                     }
                 }
             }
@@ -1225,8 +1677,10 @@ static void dw_dma_axi_write(void *opaque, hwaddr offset,
                                 s->chan[i].ch_susp = false;
                                 if (s->chan[i].chan_enable && s->chan[i].state == DW_DMA_CH_SUSPENDED) {
                                     s->chan[i].state = DW_DMA_CH_ENABLED;
-                                    /* Resume transfer if applicable */
-                                    dw_dma_do_transfer(s, i);
+                                    s->start_pending |= (1u << i);
+                                    timer_mod(&s->start_timer,
+                                              qemu_clock_get_ns(QEMU_CLOCK_VIRTUAL) +
+                                              DW_DMA_START_DELAY_NS);
                                 }
                             }
                         }
@@ -1366,8 +1820,8 @@ static void dw_dma_axi_write(void *opaque, hwaddr offset,
         case DW_DMA_CHAN_REG_CTL:
             if (size == 8) {
                 /* 64-bit write: update all fields */
-                ch->sinc = (value >> DW_DMA_CTL_SINC_SHIFT) & 0x3;
-                ch->dinc = (value >> DW_DMA_CTL_DINC_SHIFT) & 0x3;
+                ch->sinc = (value >> DW_DMA_CTL_SINC_SHIFT) & 0x1 ? 2 : 0;
+                ch->dinc = (value >> DW_DMA_CTL_DINC_SHIFT) & 0x1 ? 2 : 0;
                 ch->src_tr_width = dw_dma_axi_decode_width((value >> DW_DMA_CTL_SRC_TR_WIDTH_SHIFT) & 0x7);
                 ch->dst_tr_width = dw_dma_axi_decode_width((value >> DW_DMA_CTL_DST_TR_WIDTH_SHIFT) & 0x7);
                 ch->src_msize = dw_dma_axi_decode_msize((value >> DW_DMA_CTL_SRC_MSIZE_SHIFT) & 0xF);
@@ -1381,8 +1835,8 @@ static void dw_dma_axi_write(void *opaque, hwaddr offset,
                 ch->ioc_blktfr = (value & DW_DMA_CTL_IOC_BLKTFR) != 0;
             } else {
                 /* 32-bit write to CTL_LO: update low 32-bit fields only */
-                ch->sinc = (value >> DW_DMA_CTL_SINC_SHIFT) & 0x3;
-                ch->dinc = (value >> DW_DMA_CTL_DINC_SHIFT) & 0x3;
+                ch->sinc = (value >> DW_DMA_CTL_SINC_SHIFT) & 0x1 ? 2 : 0;
+                ch->dinc = (value >> DW_DMA_CTL_DINC_SHIFT) & 0x1 ? 2 : 0;
                 ch->src_tr_width = dw_dma_axi_decode_width((value >> DW_DMA_CTL_SRC_TR_WIDTH_SHIFT) & 0x7);
                 ch->dst_tr_width = dw_dma_axi_decode_width((value >> DW_DMA_CTL_DST_TR_WIDTH_SHIFT) & 0x7);
                 ch->src_msize = dw_dma_axi_decode_msize((value >> DW_DMA_CTL_SRC_MSIZE_SHIFT) & 0xF);
@@ -1418,6 +1872,7 @@ static void dw_dma_axi_write(void *opaque, hwaddr offset,
                     ch->dest_per = (value >> DW_DMA_CFG2_DST_PER_SHIFT) & 0xF;
                     ch->ch_prior = (value >> DW_DMA_CFG2_CH_PRIOR_SHIFT) & DW_DMA_CFG2_CH_PRIOR_MASK;
                 }
+                dw_dma_axi_clamp_hs_per(s, channel);
 
                 ch->lock_ch = (value & DW_DMA_CFG_LOCK_CH) != 0;
                 ch->lock_ch_l = (value >> DW_DMA_CFG_LOCK_CH_L_SHIFT) & 0x3;
@@ -1426,9 +1881,6 @@ static void dw_dma_axi_write(void *opaque, hwaddr offset,
             } else {
                 /* 32-bit write to CFG_LO: mostly reserved, ignore */
             }
-            /* Force software handshaking */
-            ch->hs_sel_src = true;
-            ch->hs_sel_dst = true;
             break;
         case DW_DMA_CHAN_REG_CFG + 4:
             /* 32-bit write to CFG high 32 bits: parse all fields */
@@ -1447,14 +1899,12 @@ static void dw_dma_axi_write(void *opaque, hwaddr offset,
                 ch->dest_per = (value >> (DW_DMA_CFG_DST_PER_SHIFT - 32)) & 0xF;
                 ch->ch_prior = (value >> (DW_DMA_CFG2_CH_PRIOR_SHIFT - 32)) & DW_DMA_CFG2_CH_PRIOR_MASK;
             }
+            dw_dma_axi_clamp_hs_per(s, channel);
 
             ch->lock_ch = (value & (DW_DMA_CFG_LOCK_CH >> 32)) != 0;
             ch->lock_ch_l = (value >> (DW_DMA_CFG_LOCK_CH_L_SHIFT - 32)) & 0x3;
             ch->src_osr_lmt = (value >> (DW_DMA_CFG_SRC_OSR_LMT_SHIFT - 32)) & 0xF;
             ch->dst_osr_lmt = (value >> (DW_DMA_CFG_DST_OSR_LMT_SHIFT - 32)) & 0xF;
-            /* Force software handshaking */
-            ch->hs_sel_src = true;
-            ch->hs_sel_dst = true;
             break;
         case DW_DMA_CHAN_REG_LLP:
             if (size == 8) {
@@ -1606,13 +2056,23 @@ static const MemoryRegionOps dw_dma_axi_ops_mem = {
 static void dw_dma_axi_reset(DeviceState *dev)
 {
     dw_dma_state *s = DW_DMA_SW_AXI(dev);
+    int i;
 
     /* Call common reset which sets Mask registers to 0 */
     dw_dma_common_reset(s);
+    s->hs_req_levels = 0;
+    s->hs_single_levels = 0;
+    s->hs_last_levels = 0;
+    for (i = 0; i < s->num_hs_if; i++) {
+        qemu_set_irq(s->hs_if[i].ack, 0);
+        qemu_set_irq(s->hs_if[i].finish, 0);
+    }
+    s->start_pending = 0;
+    timer_del(&s->start_timer);
     s->common_int_status = 0;
     s->common_intstatus_enable = UINT64_MAX;
     s->common_intsignal_enable = UINT64_MAX;
-    for (int i = 0; i < s->num_channels; i++) {
+    for (i = 0; i < s->num_channels; i++) {
         s->chan[i].intstatus_enable = UINT64_MAX;
         s->chan[i].intsignal_enable = UINT64_MAX;
         s->chan[i].block_size_cmplt = 0;
@@ -1623,15 +2083,43 @@ static void dw_dma_axi_realize(DeviceState *dev, Error **errp)
 {
     dw_dma_state *s = DW_DMA_SW_AXI(dev);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+    int i;
 
     /* Initialize state */
     s->num_channels = DW_DMA_AXI_NUM_CHANNELS;
+    dw_dma_common_realize(s, &dw_dma_axi_ops, errp);
     s->bus_ops = &dw_dma_axi_ops;
 
-    /* Initialize each channel (chan is a static array) */
-    for (int i = 0; i < s->num_channels; i++) {
-        s->chan[i].hs_sel_src = true;  /* Force software handshaking */
-        s->chan[i].hs_sel_dst = true;
+    timer_init_ns(&s->start_timer, QEMU_CLOCK_VIRTUAL,
+                  dw_dma_axi_start_timer, s);
+
+    s->cfg_num_hs_if = s->num_hs_if;
+
+    if (s->num_hs_if > DW_DMA_MAX_HS_IF) {
+        error_setg(errp, "%s: num-hs-if %u exceeds the maximum %u",
+                   TYPE_DW_DMA_SW_AXI, s->num_hs_if, DW_DMA_MAX_HS_IF);
+        return;
+    }
+
+    /* Hardware handshaking interfaces (see hw/dma/dma-hs.h).
+     * Channels use hardware handshaking when CFG.HS_SEL_* is 0 (the
+     * hardware reset default); the software handshake registers remain
+     * available when the guest selects them explicitly. */
+    if (s->num_hs_if > 0) {
+        s->hs_bh = aio_bh_new(qemu_get_aio_context(), dw_dma_axi_hs_bh, s);
+        s->hs_if = g_new0(struct DwDmaHsIface, s->num_hs_if);
+        qdev_init_gpio_in_named(dev, dw_dma_axi_hs_req,
+                                DMA_HS_REQ_NAME, s->num_hs_if);
+        qdev_init_gpio_in_named(dev, dw_dma_axi_hs_single,
+                                DMA_HS_SINGLE_NAME, s->num_hs_if);
+        qdev_init_gpio_in_named(dev, dw_dma_axi_hs_last,
+                                DMA_HS_LAST_NAME, s->num_hs_if);
+        for (i = 0; i < s->num_hs_if; i++) {
+            qdev_init_gpio_out_named(dev, &s->hs_if[i].ack,
+                                     DMA_HS_ACK_NAME, 1);
+            qdev_init_gpio_out_named(dev, &s->hs_if[i].finish,
+                                     DMA_HS_FINISH_NAME, 1);
+        }
     }
 
     /* Initialize memory region */
@@ -1646,8 +2134,21 @@ static void dw_dma_axi_realize(DeviceState *dev, Error **errp)
 
 static void dw_dma_axi_unrealize(DeviceState *dev)
 {
-    /* Nothing to clean up - chan is a static array */
+    dw_dma_state *s = DW_DMA_SW_AXI(dev);
+
+    timer_del(&s->start_timer);
+    if (s->hs_bh) {
+        qemu_bh_delete(s->hs_bh);
+        s->hs_bh = NULL;
+    }
+    g_free(s->hs_if);
+    s->hs_if = NULL;
 }
+
+static Property dw_dma_axi_properties[] = {
+    DEFINE_PROP_UINT32("num-hs-if", dw_dma_state, num_hs_if, 0),
+    DEFINE_PROP_END_OF_LIST(),
+};
 
 static void dw_dma_axi_class_init(ObjectClass *klass, void *data)
 {
@@ -1657,7 +2158,9 @@ static void dw_dma_axi_class_init(ObjectClass *klass, void *data)
     dc->unrealize = dw_dma_axi_unrealize;
     dc->reset = dw_dma_axi_reset;
     dc->vmsd = &vmstate_dw_dma_axi;
-    dc->desc = "DesignWare AXI DMA Controller (Software Handshake Only)";
+    device_class_set_props(dc, dw_dma_axi_properties);
+    dc->desc = "DesignWare AXI DMA Controller (8 channels, hardware "
+               "handshaking interfaces available)";
 }
 
 static const TypeInfo dw_dma_axi_info = {

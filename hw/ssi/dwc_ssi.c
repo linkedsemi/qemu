@@ -135,10 +135,10 @@ REG32(DMACR, 0x04c)
     FIELD(DMACR, ACACHE, 8, 4)
     FIELD(DMACR, APROT, 12, 3)
     FIELD(DMACR, AID, 15, 4)
-REG32(AXIAWLEN, 0x050)
-    FIELD(AXIAWLEN, AWLEN, 8, 8)
-REG32(AXIARLEN, 0x054)
-    FIELD(AXIARLEN, ARLEN, 8, 8)
+REG32(DMATDLR, 0x050)
+    FIELD(DMATDLR, DMATDLR, 0, 8)
+REG32(DMARDLR, 0x054)
+    FIELD(DMARDLR, DMARDLR, 0, 8)
 REG32(IDR, 0x058)
     FIELD(IDR, IDCODE, 0, 32)
 REG32(SSIC_VERSION_ID, 0x05c)
@@ -409,6 +409,63 @@ static uint32_t dwc_ssi_status(DwcSsiState *s)
 
 static void dwc_ssi_run_transfer(DwcSsiState *s);
 
+/*
+ * Update the external DMA handshake request lines from the FIFO
+ * watermarks (DWC_ssi databook 2.12):
+ *  - dma_tx_req: TX FIFO entries <= DMATDL (space to fill)
+ *  - dma_rx_req: RX FIFO entries >= DMARDL + 1 (data to drain)
+ *  - dma_tx_single: TX FIFO has at least one free entry
+ *  - dma_rx_single: RX FIFO has at least one valid entry
+ * Both request and single are de-asserted while the corresponding ack is
+ * active and re-asserted when the ack de-asserts if the condition for
+ * setting still holds (back-to-back transactions). The single lines let
+ * the DMAC drain the FIFO tail below the watermark once it has entered
+ * its Single Transaction Region.
+ */
+static void dwc_ssi_update_dma_reqs(DwcSsiState *s)
+{
+    bool tx_en = s->regs[R_DMACR] & R_DMACR_TDMAE_MASK;
+    bool rx_en = s->regs[R_DMACR] & R_DMACR_RDMAE_MASK;
+    uint32_t tx_used = fifo32_num_used(&s->tx_fifo);
+    uint32_t rx_used = fifo32_num_used(&s->rx_fifo);
+
+    qemu_set_irq(s->dma_tx_req,
+                 tx_en && tx_used <= FIELD_EX32(s->regs[R_DMATDLR],
+                                                DMATDLR, DMATDLR));
+    qemu_set_irq(s->dma_rx_req,
+                 rx_en && rx_used >= FIELD_EX32(s->regs[R_DMARDLR],
+                                                DMARDLR, DMARDLR) + 1);
+    qemu_set_irq(s->dma_tx_single, tx_en && tx_used < s->cfg.fifo_depth);
+    qemu_set_irq(s->dma_rx_single, rx_en && rx_used > 0);
+}
+
+static void dwc_ssi_dma_tx_ack(void *opaque, int n, int level)
+{
+    DwcSsiState *s = DWC_SSI(opaque);
+
+    if (level) {
+        /* Transaction acknowledged: drop request and single until the
+         * ack deasserts, then re-assert them if their conditions still
+         * hold (back-to-back transactions). */
+        qemu_set_irq(s->dma_tx_req, 0);
+        qemu_set_irq(s->dma_tx_single, 0);
+    } else {
+        dwc_ssi_update_dma_reqs(s);
+    }
+}
+
+static void dwc_ssi_dma_rx_ack(void *opaque, int n, int level)
+{
+    DwcSsiState *s = DWC_SSI(opaque);
+
+    if (level) {
+        qemu_set_irq(s->dma_rx_req, 0);
+        qemu_set_irq(s->dma_rx_single, 0);
+    } else {
+        dwc_ssi_update_dma_reqs(s);
+    }
+}
+
 static void dwc_ssi_push_tx(DwcSsiState *s, uint32_t tx)
 {
     if (!dwc_ssi_is_enabled(s)) {
@@ -424,6 +481,7 @@ static void dwc_ssi_push_tx(DwcSsiState *s, uint32_t tx)
     fifo32_push(&s->tx_fifo, tx);
     dwc_ssi_run_transfer(s);
     dwc_ssi_update_irq(s);
+    dwc_ssi_update_dma_reqs(s);
 }
 
 static uint32_t dwc_ssi_send_frame(DwcSsiState *s,
@@ -485,18 +543,16 @@ static void dwc_ssi_run_transfer(DwcSsiState *s)
             s->phase = DWC_SSI_PHASE_STANDARD_TR;
         }
 
-        while (!fifo32_is_empty(&s->tx_fifo)) {
+        /* Shift one frame per TX FIFO entry. When the RX FIFO is full the
+         * shift stalls (backpressure, like the real serial engine) and
+         * resumes on the next RX FIFO drain (DR read), never dropping
+         * receive data. */
+        while (!fifo32_is_empty(&s->tx_fifo) &&
+               !fifo32_is_full(&s->rx_fifo)) {
             uint32_t tx = fifo32_pop(&s->tx_fifo);
             uint32_t rx = dwc_ssi_send_frame(s, tx);
 
-            if (fifo32_is_full(&s->rx_fifo)) {
-                s->irq_latched |= R_RISR_RXOIR_MASK;
-                qemu_log_mask(LOG_GUEST_ERROR,
-                              "%s: RX FIFO full, dropping frame\n",
-                              DEVICE(s)->canonical_path);
-            } else {
-                fifo32_push(&s->rx_fifo, rx);
-            }
+            fifo32_push(&s->rx_fifo, rx);
         }
 
         if (fifo32_is_empty(&s->tx_fifo)) {
@@ -580,6 +636,8 @@ static void dwc_ssi_run_transfer(DwcSsiState *s)
     default:
         g_assert_not_reached();
     }
+
+    dwc_ssi_update_dma_reqs(s);
 }
 
 static bool dwc_ssi_is_dr(hwaddr addr)
@@ -612,9 +670,6 @@ static bool dwc_ssi_is_unsupported_offset(hwaddr addr)
     case A_XIP_WRITE_CTRL:
 
     /* Internal-AXI DMA/IDMA extensions */
-    case A_DMACR:
-    case A_AXIAWLEN:
-    case A_AXIARLEN:
     case A_SPIDR:
     case A_SPIAR:
     case A_AXIAR0:
@@ -667,6 +722,7 @@ static uint64_t dwc_ssi_read(void *opaque, hwaddr addr, unsigned int size)
     DwcSsiState *s = DWC_SSI(opaque);
     uint32_t value = 0;
 
+
     if (dwc_ssi_is_dr(addr)) {
         if (!fifo32_is_empty(&s->rx_fifo)) {
             value = fifo32_pop(&s->rx_fifo) & dwc_ssi_frame_masked(s);
@@ -677,6 +733,7 @@ static uint64_t dwc_ssi_read(void *opaque, hwaddr addr, unsigned int size)
 
         dwc_ssi_run_transfer(s);
         dwc_ssi_update_irq(s);
+        dwc_ssi_update_dma_reqs(s);
         return value;
     }
 
@@ -696,6 +753,9 @@ static uint64_t dwc_ssi_read(void *opaque, hwaddr addr, unsigned int size)
     case A_IMR:
     case A_IDR:
     case A_SSIC_VERSION_ID:
+    case A_DMACR:
+    case A_DMATDLR:
+    case A_DMARDLR:
         value = s->regs[addr / sizeof(uint32_t)];
         break;
 
@@ -875,6 +935,21 @@ static void dwc_ssi_write(void *opaque, hwaddr addr,
     case A_RXFLR:
     case A_SR:
         break;
+    case A_DMACR:
+        dwc_ssi_write_masked(s, R_DMACR, value,
+                             R_DMACR_TDMAE_MASK | R_DMACR_RDMAE_MASK);
+        dwc_ssi_update_dma_reqs(s);
+        break;
+    case A_DMATDLR:
+        dwc_ssi_write_masked(s, R_DMATDLR, value,
+                             R_DMATDLR_DMATDLR_MASK);
+        dwc_ssi_update_dma_reqs(s);
+        break;
+    case A_DMARDLR:
+        dwc_ssi_write_masked(s, R_DMARDLR, value,
+                             R_DMARDLR_DMARDLR_MASK);
+        dwc_ssi_update_dma_reqs(s);
+        break;
     case A_IMR:
         dwc_ssi_write_masked(s, R_IMR, value,
                              DWC_SSI_IMR_WRITABLE_MASK);
@@ -913,12 +988,18 @@ static const MemoryRegionOps dwc_ssi_ops = {
     .write = dwc_ssi_write,
     .endianness = DEVICE_LITTLE_ENDIAN,
     .impl = {
-        .min_access_size = 4,
+        /* The APB slave interface accepts byte and halfword accesses
+         * (notably to the data register); the DMA controller writes
+         * single data items of DST_TR_WIDTH bytes. */
+        .min_access_size = 1,
         .max_access_size = 4,
         .unaligned = false,
     },
     .valid = {
-        .min_access_size = 4,
+        /* The APB slave interface accepts byte and halfword accesses
+         * (notably to the data register); the DMA controller writes
+         * single data items of DST_TR_WIDTH bytes. */
+        .min_access_size = 1,
         .max_access_size = 4,
         .unaligned = false,
     },
@@ -943,6 +1024,7 @@ static void dwc_ssi_enter_reset(Object *obj, ResetType type)
     s->regs[R_SSIC_VERSION_ID] = DWC_SSI_VERSION;
 
     dwc_ssi_update_irq(s);
+    dwc_ssi_update_dma_reqs(s);
 }
 
 static void dwc_ssi_hold_reset(Object *obj)
@@ -1051,6 +1133,13 @@ static void dwc_ssi_init(Object *obj)
 
     memory_region_init_io(&s->mmio, obj, &dwc_ssi_ops, s,
                           TYPE_DWC_SSI, DWC_SSI_MMIO_SIZE);
+    /*
+     * The DMA handshake path re-enters the SSI's data register from the
+     * DMA controller's bottom half while the guest may poll SSI status
+     * registers; the chain is bounded, so disable the conservative
+     * re-entrancy guard for this region.
+     */
+    s->mmio.disable_reentrancy_guard = true;
     sysbus_init_mmio(sbd, &s->mmio);
 
     for (int i = 0; i < DWC_SSI_IRQ_COUNT; i++) {
@@ -1070,6 +1159,14 @@ static void dwc_ssi_realize(DeviceState *dev, Error **errp)
 
     s->cs_lines = g_new0(qemu_irq, s->cfg.num_cs);
     qdev_init_gpio_out_named(dev, s->cs_lines, "cs", s->cfg.num_cs);
+
+    /* External DMA handshake interface (SSIC_HAS_DMA == 1) */
+    qdev_init_gpio_out_named(dev, &s->dma_tx_req, "dma-tx-req", 1);
+    qdev_init_gpio_out_named(dev, &s->dma_tx_single, "dma-tx-single", 1);
+    qdev_init_gpio_out_named(dev, &s->dma_rx_req, "dma-rx-req", 1);
+    qdev_init_gpio_out_named(dev, &s->dma_rx_single, "dma-rx-single", 1);
+    qdev_init_gpio_in_named(dev, dwc_ssi_dma_tx_ack, "dma-tx-ack", 1);
+    qdev_init_gpio_in_named(dev, dwc_ssi_dma_rx_ack, "dma-rx-ack", 1);
 
     fifo32_create(&s->tx_fifo, s->cfg.fifo_depth);
     fifo32_create(&s->rx_fifo, s->cfg.fifo_depth);

@@ -253,7 +253,7 @@ qtests_riscv32 = \
   (config_all_devices.has_key('CONFIG_SIFIVE_E_AON') ? ['sifive-e-aon-watchdog-test'] : [])
 
 qtests_riscv64 = \
-  (config_all_devices.has_key('CONFIG_RISCV_LINKEDSEMI_C') ? ['linkedsemi-dwmac-test', 'linkedsemi-i2c-test'] : [])
+  (config_all_devices.has_key('CONFIG_RISCV_LINKEDSEMI_C') ? ['linkedsemi-dwmac-test', 'dw-dma-hs-test', 'dwc-ssi-hs-test', 'linkedsemi-i2c-test'] : [])
 
 qos_test_ss = ss.source_set()
 qos_test_ss.add(

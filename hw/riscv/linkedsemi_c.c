@@ -79,7 +79,7 @@ typedef struct RISCVLinkedsemiCState {
 
     /*< public >*/
     RISCVHartArrayState soc;
-    LinkedSemiDWMACState gmac;
+    DeviceState *gmac;
     int fdt_size;
 } RISCVLinkedsemiCState;
 
@@ -380,8 +380,8 @@ static void create_fdt_gmac(void *fdt, RISCVLinkedsemiCState *s,
     qemu_fdt_setprop_cell(fdt, nodename, "clocks", clk_phandle);
     qemu_fdt_setprop_string(fdt, nodename, "clock-names", "stmmaceth");
     qemu_fdt_setprop(fdt, nodename, "local-mac-address",
-                     s->gmac.conf.macaddr.a,
-                     sizeof(s->gmac.conf.macaddr.a));
+                     LINKEDSEMI_DWMAC(s->gmac)->conf.macaddr.a,
+                     sizeof(LINKEDSEMI_DWMAC(s->gmac)->conf.macaddr.a));
     qemu_fdt_add_subnode(fdt, "/aliases");
     qemu_fdt_setprop_string(fdt, "/aliases", "ethernet0", nodename);
 
@@ -749,14 +749,9 @@ static void linkedsemi_c_init(MachineState *machine)
     sifive_test_create(linkedsemi_c_memmap[LINKEDSEMI_C_TEST].base);
 
     /* Create the GMAC */
-    object_initialize_child(OBJECT(machine), "gmac", &s->gmac,
-                            TYPE_LINKEDSEMI_DWMAC);
-    qemu_configure_nic_device(DEVICE(&s->gmac), true, NULL);
-    sysbus_realize(SYS_BUS_DEVICE(&s->gmac), &error_abort);
-    sysbus_mmio_map(SYS_BUS_DEVICE(&s->gmac), 0,
-                    linkedsemi_c_memmap[LINKEDSEMI_C_GMAC].base);
-    sysbus_connect_irq(SYS_BUS_DEVICE(&s->gmac), 0,
-                       irqs[LINKEDSEMI_C_GMAC_IRQ]);
+    s->gmac = linkedsemi_dwmac_create(
+        linkedsemi_c_memmap[LINKEDSEMI_C_GMAC].base,
+        irqs[LINKEDSEMI_C_GMAC_IRQ]);
 
     /* Linkedsemi I2C controller */
     linkedsemi_i2c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I2C0].base,

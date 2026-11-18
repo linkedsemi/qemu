@@ -98,4 +98,14 @@ struct LinkedSemiDWMACState {
     uint32_t version_id;
 };
 
+/*
+ * Create, realize and map a Linkedsemi DWMAC controller.
+ *
+ * @addr: MMIO base address
+ * @irq:  controller interrupt line; may be NULL when the line is unused
+ *
+ * Returns: pointer to the created DeviceState
+ */
+DeviceState *linkedsemi_dwmac_create(hwaddr addr, qemu_irq irq);
+
 #endif /* HW_NET_LINKEDSEMI_DWMAC_H */

@@ -335,6 +335,33 @@ static void sdhci_send_command(SDHCIState *s)
     request.cmd = s->cmdreg >> 8;
     request.arg = s->argument;
 
+    /*
+     * Auto CMD23: the host automatically sends SET_BLOCK_COUNT with the
+     * programmed block count before a multi-block data command.  The card
+     * then stops by itself after that many blocks, so no CMD12 is needed.
+     */
+    if ((s->trnmod & (SDHC_TRNS_ACMD23 | SDHC_TRNS_MULTI)) ==
+        (SDHC_TRNS_ACMD23 | SDHC_TRNS_MULTI) &&
+        (s->cmdreg & SDHC_CMD_DATA_PRESENT)) {
+        /* The block count is taken from SDMA System Address / Argument 2 */
+        SDRequest sbc = { .cmd = 23, .arg = s->sdmasysad };
+        uint8_t sbc_response[16];
+        int sbc_rlen;
+
+        if ((s->trnmod & SDHC_TRNS_DMA) &&
+            SDHC_DMA_TYPE(s->hostctl1) == SDHC_CTRL_SDMA) {
+            qemu_log_mask(LOG_GUEST_ERROR,
+                          "Auto CMD23 is not supported with SDMA\n");
+        }
+
+        trace_sdhci_auto_cmd23(sbc.arg);
+        sbc_rlen = sdbus_do_command(&s->sdbus, &sbc, sbc_response);
+        if (sbc_rlen == 4) {
+            /* The Auto CMD23 response goes to the upper response register */
+            s->rspreg[3] = ldl_be_p(sbc_response);
+        }
+    }
+
     trace_sdhci_send_command(request.cmd, request.arg);
     rlen = sdbus_do_command(&s->sdbus, &request, response);
 
@@ -1218,7 +1245,13 @@ sdhci_write(void *opaque, hwaddr offset, uint64_t val, unsigned size)
             mask |= 0xffff;
         }
 
-        MASKED_WRITE(s->trnmod, mask, value & SDHC_TRNMOD_MASK);
+        if (s->sd_spec_version >= 3) {
+            /* Auto CMD23 is available since SDHCI v3 */
+            MASKED_WRITE(s->trnmod, mask,
+                         value & SDHC_TRNMOD_CMD23_MASK);
+        } else {
+            MASKED_WRITE(s->trnmod, mask, value & SDHC_TRNMOD_MASK);
+        }
         MASKED_WRITE(s->cmdreg, mask >> 16, value >> 16);
 
         /* Writing to the upper byte of CMDREG triggers SD command generation */

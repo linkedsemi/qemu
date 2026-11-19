@@ -28,6 +28,7 @@
 #define SDHCI_PLIC_IRQ          60
 
 /* Register offsets (SD Host Controller Specification v3.00). */
+#define SDHC_ARGUMENT2          0x00    /* SDMA address / Argument 2 */
 #define SDHC_BLKSIZE            0x04
 #define SDHC_BLKCNT             0x06
 #define SDHC_ARGUMENT           0x08
@@ -37,6 +38,7 @@
 #define SDHC_RSPREG3            0x1C
 #define SDHC_BDATA              0x20
 #define SDHC_PRNSTS             0x24
+#define SDHC_HOSTCTL1           0x28
 #define SDHC_CLKCON             0x2C
 #define SDHC_SWRST              0x2F
 #define SDHC_NORINTSTS          0x30
@@ -48,12 +50,16 @@
 /* Present state register bits. */
 #define SDHC_PRNSTS_CARD_INSERTED BIT(16)
 
+/* Host control 1 register: DMA select */
+#define SDHC_CTRL_ADMA2_32      0x10
+
 /* Normal interrupt status bits. */
 #define SDHC_NIS_CMDCMP         0x0001
 #define SDHC_NISEN_CMDCMP       0x0001
 
 /* Transfer mode register bits. */
 #define SDHC_TRNS_BLK_CNT_EN    0x0002
+#define SDHC_TRNS_ACMD23        0x0008
 #define SDHC_TRNS_READ          0x0010
 #define SDHC_TRNS_MULTI         0x0020
 
@@ -420,6 +426,62 @@ static void test_emmc_block_io(void)
 }
 
 /*
+ * Auto CMD23: when the transfer mode enables it, the controller sends
+ * SET_BLOCK_COUNT before a multi-block transfer.  The card then stops by
+ * itself and must be back in the transfer state without a CMD12, so a
+ * following single-block command has to work.
+ */
+static void test_emmc_auto_cmd23(void)
+{
+    uint8_t pattern[EMMC_BLOCK_SIZE];
+    uint8_t block[EMMC_BLOCK_SIZE];
+    uint8_t buf[2 * EMMC_BLOCK_SIZE];
+    QTestState *qts;
+    int fd, i;
+
+    /* Preload a block the card has to return after the transfer ends */
+    for (i = 0; i < EMMC_BLOCK_SIZE; i++) {
+        pattern[i] = (i * 3 + 1) & 0xff;
+    }
+    fd = open(emmc_path, O_RDWR);
+    g_assert_cmpint(fd, >=, 0);
+    g_assert_cmpint(pwrite(fd, pattern, sizeof(pattern), 3 * EMMC_BLOCK_SIZE),
+                    ==, sizeof(pattern));
+    close(fd);
+
+    qts = qtest_initf(CMDLINE_BASE
+                      " -drive if=sd,file=%s,format=raw,auto-read-only=off",
+                      emmc_path);
+    emmc_init(qts, EMMC_IMAGE_SIZE / EMMC_BLOCK_SIZE);
+
+    /*
+     * Select ADMA2 so that writing Argument 2 does not trigger an SDMA
+     * transfer; the actual transfer below is done with PIO.
+     */
+    sdhci_writeb(qts, SDHC_HOSTCTL1, SDHC_CTRL_ADMA2_32);
+
+    /* CMD18 with Auto CMD23 and a block count of 2 */
+    sdhci_writew(qts, SDHC_BLKSIZE, EMMC_BLOCK_SIZE);
+    sdhci_writew(qts, SDHC_BLKCNT, 2);
+    sdhci_writel(qts, SDHC_ARGUMENT, 0);
+    /* Argument 2 holds the block count the controller sends with CMD23 */
+    sdhci_writel(qts, SDHC_ARGUMENT2, 2);
+    sdhci_writew(qts, SDHC_TRNMOD,
+                 SDHC_TRNS_READ | SDHC_TRNS_MULTI |
+                 SDHC_TRNS_BLK_CNT_EN | SDHC_TRNS_ACMD23);
+    sdhci_writew(qts, SDHC_CMDREG,
+                 (18 << 8) | SDHC_CMD_RSP_48 | SDHC_CMD_DATA_PRESENT);
+    sdhci_wait_command(qts);
+    sdhci_read_fifo(qts, buf, sizeof(buf));
+
+    /* Only works if the card returned to the transfer state by itself */
+    emmc_read_block(qts, 3 * EMMC_BLOCK_SIZE, block);
+    g_assert_cmpmem(block, sizeof(block), pattern, sizeof(pattern));
+
+    qtest_quit(qts);
+}
+
+/*
  * With emmc-boot-partition-size set the image is laid out as
  * [boot0][boot1][user].  Check that the card reports the user area as its
  * capacity and that CMD6 SWITCH selects the right area of the image.
@@ -535,6 +597,8 @@ int main(int argc, char **argv)
                    test_command_complete_irq);
     qtest_add_func("linkedsemi-sdhci/emmc-block-io",
                    test_emmc_block_io);
+    qtest_add_func("linkedsemi-sdhci/emmc-auto-cmd23",
+                   test_emmc_auto_cmd23);
     qtest_add_func("linkedsemi-sdhci/emmc-boot-partitions",
                    test_emmc_boot_partitions);
 

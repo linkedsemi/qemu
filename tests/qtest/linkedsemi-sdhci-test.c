@@ -47,6 +47,10 @@
 #define SDHC_CAPAB              0x40
 #define SDHC_HCVER              0xFE
 
+/* DWC_mshc vendor/PHY registers, modelled as an unimplemented window */
+#define DWCMSHC_PHY_CNFG        0x0300
+#define DWCMSHC_EMMC_CONTROL    0x052C
+
 /* Present state register bits. */
 #define SDHC_PRNSTS_CARD_INSERTED BIT(16)
 
@@ -350,6 +354,23 @@ static void test_registers_and_reset(void)
 }
 
 /*
+ * The DWC_mshc PHY and vendor registers live above the standard SDHCI
+ * window.  They are stubbed, so accesses must not fault, reads return zero
+ * and writes are ignored.
+ */
+static void test_vendor_window(void)
+{
+    QTestState *qts = qtest_init(CMDLINE_BASE);
+
+    g_assert_cmphex(sdhci_readl(qts, DWCMSHC_EMMC_CONTROL), ==, 0);
+    sdhci_writel(qts, DWCMSHC_EMMC_CONTROL, 1);
+    g_assert_cmphex(sdhci_readl(qts, DWCMSHC_EMMC_CONTROL), ==, 0);
+    g_assert_cmphex(sdhci_readl(qts, DWCMSHC_PHY_CNFG), ==, 0);
+
+    qtest_quit(qts);
+}
+
+/*
  * A command completion (CMD0, no response) must reach the PLIC through
  * source 60, and clearing the status bit must deassert the level-triggered
  * interrupt.
@@ -595,6 +616,8 @@ int main(int argc, char **argv)
                    test_registers_and_reset);
     qtest_add_func("linkedsemi-sdhci/command-complete-irq",
                    test_command_complete_irq);
+    qtest_add_func("linkedsemi-sdhci/vendor-window",
+                   test_vendor_window);
     qtest_add_func("linkedsemi-sdhci/emmc-block-io",
                    test_emmc_block_io);
     qtest_add_func("linkedsemi-sdhci/emmc-auto-cmd23",

@@ -39,6 +39,7 @@
 #include "hw/sd/sdhci.h"
 #include "hw/dma/dma-hs.h"
 #include "hw/or-irq.h"
+#include "hw/misc/unimp.h"
 #include "sysemu/blockdev.h"
 #include "sysemu/block-backend.h"
 #include "hw/riscv/boot.h"
@@ -483,13 +484,23 @@ static void create_fdt_i2c(void *fdt, const struct MemMapEntry *mmap,
 static void create_fdt_sdhci(void *fdt, const struct MemMapEntry *mmap,
                              uint32_t plic_phandle, uint32_t clk_phandle)
 {
+    /*
+     * The generic Synopsys binding is what Linux's sdhci-of-dwcmshc
+     * expects for a DWC_mshc with a plain SDHCI register interface, so
+     * keep it first.  U-Boot's DWC_mshc driver (MMC_SDHCI_SNPS) only
+     * matches the TH1520 compatible, so advertise that as a fallback.
+     */
+    static const char * const sdhci_compat[2] = {
+        "snps,dwcmshc-sdhci", "thead,th1520-dwcmshc"
+    };
     char *nodename = g_strdup_printf("/soc/mmc@%lx",
                                      (long)mmap[LINKEDSEMI_C_SDHCI].base);
 
     /* Synopsys DWC_mshc, driven by sdhci-of-dwcmshc (snps,dwcmshc-sdhci) */
     qemu_fdt_add_subnode(fdt, nodename);
-    qemu_fdt_setprop_string(fdt, nodename, "compatible",
-                            "snps,dwcmshc-sdhci");
+    qemu_fdt_setprop_string_array(fdt, nodename, "compatible",
+                                  (char **)&sdhci_compat,
+                                  ARRAY_SIZE(sdhci_compat));
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
                            HI_CELL(mmap[LINKEDSEMI_C_SDHCI].base),
                            LOW_CELL(mmap[LINKEDSEMI_C_SDHCI].base),
@@ -813,6 +824,19 @@ static void linkedsemi_c_init(MachineState *machine)
                     linkedsemi_c_memmap[LINKEDSEMI_C_SDHCI].base);
     sysbus_connect_irq(SYS_BUS_DEVICE(sdhci), 0,
                        irqs[LINKEDSEMI_C_SDHCI_IRQ]);
+
+    /*
+     * Only the standard SDHCI register window (0x100 bytes) is modelled.
+     * Map the rest of the DWC_mshc register space (PHY at 0x300, vendor
+     * registers at 0x500) as an unimplemented device so drivers that
+     * program the PHY get read-as-zero/write-ignored accesses instead of
+     * an unmapped access fault.
+     */
+    create_unimplemented_device("linkedsemi_c.sdhci-vendor",
+                                linkedsemi_c_memmap[LINKEDSEMI_C_SDHCI].base
+                                + 0x100,
+                                linkedsemi_c_memmap[LINKEDSEMI_C_SDHCI].size
+                                - 0x100);
 
     /*
      * The board has a soldered eMMC wired to this controller.  Back it

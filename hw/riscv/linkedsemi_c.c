@@ -36,6 +36,7 @@
 #include "hw/net/linkedsemi_dwmac.h"
 #include "hw/ssi/dwc_ssi.h"
 #include "hw/i2c/linkedsemi_i2c.h"
+#include "hw/rtc/linkedsemi_rtc.h"
 #include "hw/sd/sdhci.h"
 #include "hw/dma/dma-hs.h"
 #include "hw/or-irq.h"
@@ -56,6 +57,7 @@
 #define LINKEDSEMI_C_UART12_IRQ 71
 #define LINKEDSEMI_C_I2C0_IRQ 45
 #define LINKEDSEMI_C_SDHCI_IRQ 60
+#define LINKEDSEMI_C_RTC_IRQ 116
 
 /*
  * The SoC integrates a Synopsys DWC_mshc (SDHCI v4.20).  QEMU's generic
@@ -127,6 +129,7 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_AXI2SRAM]     = { 0x00B0000000,    128 * MiB },
     [LINKEDSEMI_C_I2C0]         = { 0x0096002000,    4 * KiB },
     [LINKEDSEMI_C_SDHCI]        = { 0x0092000000,    16 * KiB },
+    [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
 };
 
 static void create_fdt_root(void *fdt)
@@ -481,6 +484,28 @@ static void create_fdt_i2c(void *fdt, const struct MemMapEntry *mmap,
 }
 
 
+static void create_fdt_rtc(void *fdt, const struct MemMapEntry *mmap,
+                           uint32_t plic_phandle)
+{
+    char *nodename = g_strdup_printf("/soc/rtc@%lx",
+                                     (long)mmap[LINKEDSEMI_C_RTC].base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible",
+                            "linkedsemi,ls-rtc");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_RTC].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_RTC].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_RTC].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_RTC].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_RTC_IRQ, 4);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+    g_free(nodename);
+}
+
+
 static void create_fdt_sdhci(void *fdt, const struct MemMapEntry *mmap,
                              uint32_t plic_phandle, uint32_t clk_phandle)
 {
@@ -630,6 +655,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                      ahb_dma_phandle);
     create_fdt_axi_dma(fdt, mmap, plic_phandle, core_clk_phandle);
     create_fdt_i2c(fdt, mmap, plic_phandle);
+    create_fdt_rtc(fdt, mmap, plic_phandle);
     create_fdt_sdhci(fdt, mmap, plic_phandle, core_clk_phandle);
 
     g_free(intc_phandles);
@@ -814,6 +840,10 @@ static void linkedsemi_c_init(MachineState *machine)
     /* Linkedsemi I2C controller */
     linkedsemi_i2c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I2C0].base,
                           irqs[LINKEDSEMI_C_I2C0_IRQ], NULL);
+
+    /* Linkedsemi RTC */
+    linkedsemi_rtc_create(linkedsemi_c_memmap[LINKEDSEMI_C_RTC].base,
+                          irqs[LINKEDSEMI_C_RTC_IRQ]);
 
     /* SDHCI (Synopsys DWC_mshc), v3-compatible register set */
     DeviceState *sdhci = qdev_new(TYPE_SYSBUS_SDHCI);

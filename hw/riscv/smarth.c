@@ -115,8 +115,6 @@ static void smarth_init(MachineState *machine)
     csky_timer_set_freq(50000000ll);
     csky_timer_create(0x10011000, &irqs[0x22], NULL, smp_cpus, 0);
     sysbus_create_simple("csky_exit", 0x10002000, NULL);
-
-    g_free(plic_hart_config);
 }
 
 static void smarth_class_init(ObjectClass *oc, void *data)

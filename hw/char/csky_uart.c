@@ -90,33 +90,37 @@
 #define FIFO_DEPTH          16      /* DW_apb_uart FIFO depth */
 
 /*
- * Update interrupt status based on IIR and IER settings.
+ * Update interrupt status based on the RX queue state and IER settings.
  *
  * According to DW_apb_uart spec, interrupt is asserted when:
+ * - Received Data Available: RX queue not empty and IER[0](ERBFI)=1
  * - THR Empty interrupt: IIR[3:0]=0x2 and IER[1](ETBEI)=1
- * - Received Data Available: IIR[3:0]=0x4 and IER[0](ERBFI)=1
+ *
+ * The level must be derived from the queue, not from the cached IIR value:
+ * reading one character out of a multi-byte burst used to set IIR to
+ * "no interrupt" (and drop the line) while more data was still queued, so
+ * the remaining bytes never raised an interrupt and the guest only ever saw
+ * the first character of the burst.
  */
 static void csky_uart_update_irq(csky_uart_state *s)
 {
-    uint32_t iir_id = s->iir & 0x0F;
-    bool irq_pending = false;
+    bool rx_pending = (s->rx_count > 0) && (s->ier & IER_ERBFI);
+    bool tx_pending = ((s->iir & 0x0F) == IIR_THR_EMPTY) &&
+                      (s->ier & IER_ETBEI);
 
-    /* Check THR Empty interrupt condition */
-    if ((iir_id == IIR_THR_EMPTY) && (s->ier & IER_ETBEI)) {
-        irq_pending = true;
-    }
-
-    /* Check Received Data Available interrupt condition */
-    if ((iir_id == IIR_RX_DATA_AVAIL) && (s->ier & IER_ERBFI)) {
-        irq_pending = true;
+    /* Keep IIR consistent with the highest priority pending source */
+    if (rx_pending) {
+        s->iir = (s->iir & ~0x0F) | IIR_RX_DATA_AVAIL;
+    } else if (!tx_pending) {
+        s->iir = (s->iir & ~0x0F) | IIR_NO_INT;
     }
 
     /* Assert interrupt to both standard IRQ and CLIC */
     if (s->irq) {
-        qemu_set_irq(s->irq, irq_pending);
+        qemu_set_irq(s->irq, rx_pending || tx_pending);
     }
     if (s->clic_irq) {
-        qemu_set_irq(s->clic_irq, irq_pending);
+        qemu_set_irq(s->clic_irq, rx_pending || tx_pending);
     }
 }
 
@@ -128,26 +132,21 @@ static uint32_t csky_uart_read_rx_fifo(csky_uart_state *s)
 {
     uint32_t data;
 
-    if (s->fcr & FCR_FIFOE) {
-        /* FIFO mode: read from circular buffer */
-        s->usr &= ~USR_RFF;  /* FIFO no longer full after read */
-        data = s->rx_fifo[s->rx_pos];
+    /* Pop one character from the queue (FIFO and non-FIFO mode alike) */
+    data = s->rx_fifo[s->rx_pos];
 
-        if (s->rx_count > 0) {
-            s->rx_count--;
-            s->rx_pos = (s->rx_pos + 1) % FIFO_DEPTH;
-        }
+    if (s->rx_count > 0) {
+        s->rx_count--;
+        s->rx_pos = (s->rx_pos + 1) % FIFO_DEPTH;
+    }
 
-        if (s->rx_count == 0) {
-            s->lsr &= ~LSR_DR;      /* No data ready */
-            s->usr &= ~USR_RFNE;    /* FIFO empty */
-        }
-    } else {
-        /* Non-FIFO mode: single character buffer */
-        data = s->rx_fifo[0];
-        s->rx_count = 0;
-        s->lsr &= ~LSR_DR;
-        s->usr &= ~(USR_RFF | USR_RFNE);
+    s->usr &= ~USR_RFF;         /* Not full any more after a read */
+
+    if (s->rx_count == 0) {
+        s->lsr &= ~LSR_DR;      /* No data ready */
+        s->usr &= ~USR_RFNE;    /* FIFO empty */
+    } else if (!(s->fcr & FCR_FIFOE)) {
+        s->usr |= USR_RFF;      /* The 1-byte RBR is still occupied */
     }
 
     /* Clear RX interrupt after read */
@@ -407,30 +406,29 @@ static void csky_uart_write(void *opaque, hwaddr offset, uint64_t value,
 /*
  * Check if UART can receive more data.
  *
- * Returns the number of bytes that can be accepted:
- * - FIFO mode: available space in RX FIFO (up to 16 bytes)
- * - Non-FIFO mode: 1 if RBR is empty, 0 otherwise
+ * Returns the number of bytes that can be accepted.
+ *
+ * QEMU hands a whole write burst to receive() and silently drops whatever
+ * exceeds this value, whereas a real UART receives those bytes one by one at
+ * the configured baud rate.  So the RX FIFO space is advertised in both
+ * modes: reporting a single byte in non-FIFO mode loses every character but
+ * the first of anything written in one go (a socket or pty console, a
+ * telnet client, avocado, ...).
  */
 static int csky_uart_can_receive(void *opaque)
 {
     csky_uart_state *s = (csky_uart_state *)opaque;
 
-    if (s->fcr & FCR_FIFOE) {
-        /* FIFO mode: return available space */
-        return FIFO_DEPTH - s->rx_count;
-    } else {
-        /* Non-FIFO mode: can only hold one character */
-        return (s->rx_count == 0) ? 1 : 0;
-    }
+    return FIFO_DEPTH - s->rx_count;
 }
 
 
 /*
  * Receive data from the character backend.
  *
- * Handles both FIFO and non-FIFO modes:
- * - Non-FIFO: stores single character in rx_fifo[0]
- * - FIFO: stores in circular buffer with wrap-around
+ * The bytes are queued in rx_fifo in both FIFO and non-FIFO mode (in the
+ * latter the register interface still exposes a single-byte RBR, see
+ * csky_uart_read_rx_fifo()).
  *
  * Updates LSR (Data Ready, Overrun Error), USR (FIFO status),
  * and triggers RX interrupt.
@@ -438,38 +436,31 @@ static int csky_uart_can_receive(void *opaque)
 static void csky_uart_receive(void *opaque, const uint8_t *buf, int size)
 {
     csky_uart_state *s = (csky_uart_state *)opaque;
+    int i;
 
     if (size < 1) {
         return;
     }
 
-    /* Check for overrun: new data when FIFO is already full */
-    if (s->usr & USR_RFF) {
-        s->lsr |= LSR_OE;  /* Set overrun error in LSR */
-    }
+    for (i = 0; i < size; i++) {
+        int write_pos;
 
-    if (!(s->fcr & FCR_FIFOE)) {
-        /* Non-FIFO mode: single character buffer */
-        s->rx_fifo[0] = *buf;
-        s->rx_count = 1;
-        s->usr |= (USR_RFF | USR_RFNE);  /* Buffer full and not empty */
-        s->lsr |= LSR_DR;                 /* Data ready */
-        s->iir = (s->iir & ~0x0F) | IIR_RX_DATA_AVAIL;
-        csky_uart_update_irq(s);
-        return;
+        if (s->rx_count >= FIFO_DEPTH) {
+            s->lsr |= LSR_OE;  /* Set overrun error in LSR */
+            break;
+        }
+        write_pos = (s->rx_pos + s->rx_count) % FIFO_DEPTH;
+        s->rx_fifo[write_pos] = buf[i];
+        s->rx_count++;
     }
-
-    /* FIFO mode: store in circular buffer */
-    int write_pos = (s->rx_pos + s->rx_count) % FIFO_DEPTH;
-    s->rx_fifo[write_pos] = *buf;
-    s->rx_count++;
 
     /* Update status registers */
     s->lsr |= LSR_DR;       /* Data ready */
     s->usr |= USR_RFNE;     /* FIFO not empty */
 
-    if (s->rx_count >= FIFO_DEPTH) {
-        s->usr |= USR_RFF;  /* FIFO full */
+    if (s->rx_count >= FIFO_DEPTH ||
+        (!(s->fcr & FCR_FIFOE) && s->rx_count > 0)) {
+        s->usr |= USR_RFF;  /* FIFO / RBR full */
     }
 
     /* Trigger RX interrupt */

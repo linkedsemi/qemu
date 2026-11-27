@@ -31,3 +31,17 @@ m48txx_nvram_mem_write(uint32_t addr, uint32_t value) "mem write addr:0x%04x val
 # goldfish_rtc.c
 goldfish_rtc_read(uint64_t addr, uint64_t value) "addr 0x%02" PRIx64 " value 0x%08" PRIx64
 goldfish_rtc_write(uint64_t addr, uint64_t value) "addr 0x%02" PRIx64 " value 0x%08" PRIx64
+
+# linkedsemi_rtc.c
+linkedsemi_rtc_read(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
+linkedsemi_rtc_write(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
+linkedsemi_rtc_reg_reset(void) "registers reset to manual defaults"
+linkedsemi_rtc_enable(bool rtc_en, bool alarm_en) "rtc_en %d alarm_en %d"
+linkedsemi_rtc_guest_time(int64_t diff, int year, int mon, int day, int hour, int min, int sec) "diff %" PRId64 ": guest time %04d-%02d-%02d %02d:%02d:%02d"
+linkedsemi_rtc_load(int64_t diff, int year, int mon, int day, int hour, int min, int sec) "set_tggl loaded, diff %" PRId64 ": %04d-%02d-%02d %02d:%02d:%02d"
+linkedsemi_rtc_freeze(int64_t frozen_diff, int year, int mon, int day, int hour, int min, int sec) "rtc_en 1->0, frozen_diff %" PRId64 ": %04d-%02d-%02d %02d:%02d:%02d"
+linkedsemi_rtc_resume(int64_t diff) "rtc_en 0->1, resumed with diff %" PRId64
+linkedsemi_rtc_alarm_schedule(int64_t delta_ns) "alarm scheduled in %" PRId64 " ns"
+linkedsemi_rtc_alarm_cancel(void) "alarm not armed (rtc_en=0 or alarm_en=0)"
+linkedsemi_rtc_alarm_raised(void) "counter reached target, INTR raised"
+linkedsemi_rtc_intr_clear(void) "INTR cleared by rtc_intr_clr"

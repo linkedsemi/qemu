@@ -45,6 +45,7 @@
 #include "hw/misc/sifive_test.h"
 #include "chardev/char.h"
 #include "sysemu/device_tree.h"
+#include "sysemu/qtest.h"
 #include "sysemu/sysemu.h"
 #include "sysemu/tcg.h"
 #include "target/riscv/cpu.h"
@@ -1059,6 +1060,17 @@ static void rvsp_ref_machine_done(Notifier *notifier, void *data)
 
 }
 
+/*
+ * ACLINT is a software device, so it only makes sense when the emulator
+ * drives the timer itself (TCG) or when there is no guest execution at all
+ * (qtest, which is how qom-test/test-hmp instantiate every machine).
+ * Same policy as virt_aclint_allowed() in hw/riscv/virt.c.
+ */
+static bool rvsp_aclint_allowed(void)
+{
+    return tcg_enabled() || qtest_enabled();
+}
+
 static void rvsp_ref_machine_init(MachineState *machine)
 {
     const MemMapEntry *memmap = rvsp_ref_memmap;
@@ -1077,7 +1089,7 @@ static void rvsp_ref_machine_init(MachineState *machine)
         exit(1);
     }
 
-    if (!tcg_enabled()) {
+    if (!rvsp_aclint_allowed()) {
         error_report("'aclint' is only available with TCG acceleration");
         exit(1);
     }

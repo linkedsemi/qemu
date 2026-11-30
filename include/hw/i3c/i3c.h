@@ -9,7 +9,7 @@
 #ifndef QEMU_INCLUDE_HW_I3C_I3C_H_
 #define QEMU_INCLUDE_HW_I3C_I3C_H_
 
-#include "hw/core/qdev.h"
+#include "hw/qdev-core.h"
 #include "qom/object.h"
 #include "hw/i2c/i2c.h"
 

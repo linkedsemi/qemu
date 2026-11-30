@@ -12,7 +12,7 @@
 
 #include "qemu/fifo32.h"
 #include "hw/i3c/i3c.h"
-#include "hw/core/sysbus.h"
+#include "hw/sysbus.h"
 
 #define TYPE_DW_I3C "dw.i3c"
 OBJECT_DECLARE_SIMPLE_TYPE(DWI3C, DW_I3C)

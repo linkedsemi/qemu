@@ -11,8 +11,8 @@
 #include "qapi/error.h"
 #include "trace.h"
 #include "hw/i3c/i3c.h"
-#include "hw/core/hotplug.h"
-#include "hw/core/qdev-properties.h"
+#include "hw/hotplug.h"
+#include "hw/qdev-properties.h"
 
 /*
  * In test mode (enabled by ENTTM CCC) we're supposed to send a random PID
@@ -20,11 +20,12 @@
  */
 #define TEST_MODE_PROVISIONED_ID 0x0000554d4551ULL
 
-static const Property i3c_props[] = {
+static Property i3c_props[] = {
     DEFINE_PROP_UINT8("static-address", struct I3CTarget, static_address, 0),
     DEFINE_PROP_UINT8("dcr", struct I3CTarget, dcr, 0),
     DEFINE_PROP_UINT8("bcr", struct I3CTarget, bcr, 0),
     DEFINE_PROP_UINT64("pid", struct I3CTarget, pid, 0),
+    DEFINE_PROP_END_OF_LIST(),
 };
 
 static void i3c_realize(BusState *bus, Error **errp)
@@ -32,7 +33,7 @@ static void i3c_realize(BusState *bus, Error **errp)
     qbus_set_bus_hotplug_handler(bus);
 }
 
-static void i3c_class_init(ObjectClass *klass, const void *data)
+static void i3c_class_init(ObjectClass *klass, void *data)
 {
     BusClass *k = BUS_CLASS(klass);
     k->realize = i3c_realize;
@@ -629,7 +630,7 @@ I2CSlave *legacy_i2c_device_create_simple(I3CBus *bus, const char *name,
     return dev;
 }
 
-static void i3c_target_class_init(ObjectClass *klass, const void *data)
+static void i3c_target_class_init(ObjectClass *klass, void *data)
 {
     DeviceClass *k = DEVICE_CLASS(klass);
     I3CTargetClass *sc = I3C_TARGET_CLASS(klass);

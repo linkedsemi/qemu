@@ -12,12 +12,13 @@
 #include "qemu/error-report.h"
 #include "hw/i3c/i3c.h"
 #include "hw/i3c/dw-i3c.h"
-#include "hw/core/registerfields.h"
-#include "hw/core/qdev-properties.h"
+#include "hw/registerfields.h"
+#include "hw/qdev-properties.h"
 #include "qapi/error.h"
 #include "migration/vmstate.h"
+#include "qemu/bswap.h"
 #include "trace.h"
-#include "hw/core/irq.h"
+#include "hw/irq.h"
 
 /*
  * Disable event command values. sent along with a DISEC CCC to disable certain
@@ -1851,7 +1852,7 @@ static void dw_i3c_init(Object *obj)
     }
 }
 
-static const Property dw_i3c_properties[] = {
+static Property dw_i3c_properties[] = {
     DEFINE_PROP_UINT8("device-id", DWI3C, cfg.id, 0),
     DEFINE_PROP_UINT8("command-response-queue-capacity-words", DWI3C,
                       cfg.cmd_resp_queue_capacity_words, 0x10),
@@ -1869,9 +1870,10 @@ static const Property dw_i3c_properties[] = {
                        cfg.dev_char_table_pointer, 0x200),
     DEFINE_PROP_UINT16("dev-char-table-depth", DWI3C,
                        cfg.dev_char_table_depth, 0x20),
+    DEFINE_PROP_END_OF_LIST(),
 };
 
-static void dw_i3c_class_init(ObjectClass *klass, const void *data)
+static void dw_i3c_class_init(ObjectClass *klass, void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     ResettableClass *rc = RESETTABLE_CLASS(klass);

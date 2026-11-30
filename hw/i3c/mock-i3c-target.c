@@ -24,8 +24,8 @@
 #include "trace.h"
 #include "hw/i3c/i3c.h"
 #include "hw/i3c/mock-i3c-target.h"
-#include "hw/core/irq.h"
-#include "hw/core/qdev-properties.h"
+#include "hw/irq.h"
+#include "hw/qdev-properties.h"
 #include "qapi/error.h"
 #include "qemu/module.h"
 
@@ -264,7 +264,7 @@ static void mock_i3c_target_init(Object *obj)
                   s);
 }
 
-static const Property remote_i3c_props[] = {
+static Property remote_i3c_props[] = {
     /* The size of the internal buffer. */
     DEFINE_PROP_UINT32("buf-size", MockI3cTargetState, cfg.buf_size, 0x100),
     /*
@@ -272,9 +272,10 @@ static const Property remote_i3c_props[] = {
      * 1 second. Disabled if the IBI magic number is 0.
      */
     DEFINE_PROP_UINT8("ibi-magic-num", MockI3cTargetState, cfg.ibi_magic, 0x00),
+    DEFINE_PROP_END_OF_LIST(),
 };
 
-static void mock_i3c_target_class_init(ObjectClass *klass, const void *data)
+static void mock_i3c_target_class_init(ObjectClass *klass, void *data)
 {
     DeviceClass *dc = DEVICE_CLASS(klass);
     I3CTargetClass *k = I3C_TARGET_CLASS(klass);

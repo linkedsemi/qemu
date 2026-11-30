@@ -1897,4 +1897,3 @@ static const TypeInfo dw_i3c_types[] = {
 };
 
 DEFINE_TYPES(dw_i3c_types)
-

@@ -162,7 +162,7 @@ I3CBus *aspeed_i3c_get_bus(AspeedI3CState *s, uint8_t bus_num)
     g_assert_not_reached();
 }
 
-static void aspeed_i3c_reset_hold(Object *obj, ResetType type)
+static void aspeed_i3c_reset_hold(Object *obj)
 {
     AspeedI3CState *s = ASPEED_I3C(obj);
     memset(s->regs, 0, sizeof(s->regs));

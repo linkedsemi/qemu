@@ -301,4 +301,3 @@ static const TypeInfo mock_i3c_target_types[] = {
 };
 
 DEFINE_TYPES(mock_i3c_target_types)
-

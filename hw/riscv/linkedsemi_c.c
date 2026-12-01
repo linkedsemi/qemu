@@ -37,6 +37,7 @@
 #include "hw/ssi/dwc_ssi.h"
 #include "hw/i2c/linkedsemi_i2c.h"
 #include "hw/rtc/linkedsemi_rtc.h"
+#include "hw/watchdog/linkedsemi_wdt.h"
 #include "hw/sd/sdhci.h"
 #include "hw/dma/dma-hs.h"
 #include "hw/or-irq.h"
@@ -58,6 +59,8 @@
 #define LINKEDSEMI_C_I2C0_IRQ 45
 #define LINKEDSEMI_C_SDHCI_IRQ 60
 #define LINKEDSEMI_C_RTC_IRQ 116
+#define LINKEDSEMI_C_WDT0_IRQ 2
+#define LINKEDSEMI_C_WDT7_IRQ 111
 
 /*
  * The SoC integrates a Synopsys DWC_mshc (SDHCI v4.20).  QEMU's generic
@@ -130,6 +133,24 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_I2C0]         = { 0x0096002000,    4 * KiB },
     [LINKEDSEMI_C_SDHCI]        = { 0x0092000000,    16 * KiB },
     [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
+    [LINKEDSEMI_C_WDT0]         = { 0x0001301000,    4 * KiB },
+    [LINKEDSEMI_C_WDT7]         = { 0x006050F000,    4 * KiB },
+};
+
+/*
+ * Watchdog instances modelled on this machine (same IP, different domains).
+ *
+ * WDT0 is cpu0_sys' own watchdog; WDT7 is the one that monitors the C908
+ * core (wdt7_c908_rst_n, UM 3.1.11.137).  The remaining six live in
+ * subsystems that this machine does not model yet (see the WDT chapter in
+ * docs/system/riscv/cmu910.rst).
+ */
+static const struct {
+    int memmap_idx;
+    int irq;
+} linkedsemi_c_wdts[] = {
+    { LINKEDSEMI_C_WDT0, LINKEDSEMI_C_WDT0_IRQ },
+    { LINKEDSEMI_C_WDT7, LINKEDSEMI_C_WDT7_IRQ },
 };
 
 static void create_fdt_root(void *fdt)
@@ -506,6 +527,27 @@ static void create_fdt_rtc(void *fdt, const struct MemMapEntry *mmap,
 }
 
 
+static void create_fdt_wdt(void *fdt, const struct MemMapEntry *mmap,
+                           int idx, int irq, uint32_t plic_phandle)
+{
+    char *nodename = g_strdup_printf("/soc/watchdog@%lx",
+                                     (long)mmap[idx].base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible",
+                            "linkedsemi,ls-wdt");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[idx].base),
+                           LOW_CELL(mmap[idx].base),
+                           HI_CELL(mmap[idx].size),
+                           LOW_CELL(mmap[idx].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", irq, 4);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+    g_free(nodename);
+}
+
+
 static void create_fdt_sdhci(void *fdt, const struct MemMapEntry *mmap,
                              uint32_t plic_phandle, uint32_t clk_phandle)
 {
@@ -630,6 +672,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     uint32_t *intc_phandles;
     g_autofree char *stdout_path = NULL;
     void *fdt;
+    int i;
 
     fdt = mc->fdt = create_device_tree(&s->fdt_size);
     if (!fdt) {
@@ -656,6 +699,10 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     create_fdt_axi_dma(fdt, mmap, plic_phandle, core_clk_phandle);
     create_fdt_i2c(fdt, mmap, plic_phandle);
     create_fdt_rtc(fdt, mmap, plic_phandle);
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_wdts); i++) {
+        create_fdt_wdt(fdt, mmap, linkedsemi_c_wdts[i].memmap_idx,
+                       linkedsemi_c_wdts[i].irq, plic_phandle);
+    }
     create_fdt_sdhci(fdt, mmap, plic_phandle, core_clk_phandle);
 
     g_free(intc_phandles);
@@ -844,6 +891,13 @@ static void linkedsemi_c_init(MachineState *machine)
     /* Linkedsemi RTC */
     linkedsemi_rtc_create(linkedsemi_c_memmap[LINKEDSEMI_C_RTC].base,
                           irqs[LINKEDSEMI_C_RTC_IRQ]);
+
+    /* Linkedsemi WDT: WDT0 (cpu0_sys) and WDT7 (monitors the C908 core) */
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_wdts); i++) {
+        linkedsemi_wdt_create(
+            linkedsemi_c_memmap[linkedsemi_c_wdts[i].memmap_idx].base,
+            irqs[linkedsemi_c_wdts[i].irq]);
+    }
 
     /* SDHCI (Synopsys DWC_mshc), v3-compatible register set */
     DeviceState *sdhci = qdev_new(TYPE_SYSBUS_SDHCI);

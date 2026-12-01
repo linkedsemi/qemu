@@ -38,11 +38,11 @@
 #define R_INTR              0x018
 
 /* rtc_ctrl bits */
-#define CTRL_EN             BIT(0)
-#define CTRL_CALIB_EN       BIT(1)
-#define CTRL_ALARM_EN       BIT(2)
-#define CTRL_SET_TGGL       BIT(3)
-#define CTRL_INTR_CLR       BIT(4)
+#define RTC_EN             BIT(0)
+#define CALIB_EN       BIT(1)
+#define RTC_ALARM_EN       BIT(2)
+#define RTC_SET_TGGL       BIT(3)
+#define RTC_INTR_CLR       BIT(4)
 
 /*
  * Field layout helpers (keep in sync with the device's REG32/FIELD macros).
@@ -99,11 +99,11 @@ static uint32_t plic_pending(QTestState *qts)
  */
 static void rtc_load_time(QTestState *qts, uint32_t tgt0, uint32_t tgt1)
 {
-    uint32_t ctrl = rtc_read(qts, R_CTRL) & ~CTRL_SET_TGGL;
+    uint32_t ctrl = rtc_read(qts, R_CTRL) & ~RTC_SET_TGGL;
 
     rtc_write(qts, R_SET_TGT0, tgt0);
     rtc_write(qts, R_SET_TGT1, tgt1);
-    rtc_write(qts, R_CTRL, ctrl | CTRL_EN | CTRL_SET_TGGL);
+    rtc_write(qts, R_CTRL, ctrl | RTC_EN | RTC_SET_TGGL);
 }
 
 /* 0x000 CTRL resets to 0x10 (INTR_CLR is 1), CURx fields reset to 1. */
@@ -111,7 +111,7 @@ static void test_reset_values(void)
 {
     QTestState *qts = rtc_qtest_init();
 
-    g_assert_cmphex(rtc_read(qts, R_CTRL), ==, CTRL_INTR_CLR);
+    g_assert_cmphex(rtc_read(qts, R_CTRL), ==, RTC_INTR_CLR);
     g_assert_cmphex(rtc_read(qts, R_CALIB), ==, 0);
     g_assert_cmphex(rtc_read(qts, R_SET_TGT0), ==, 0);
     g_assert_cmphex(rtc_read(qts, R_SET_TGT1), ==, 0);
@@ -191,7 +191,7 @@ static void test_alarm_irq(void)
     /* Alarm 2 s after the loaded time */
     rtc_write(qts, R_SET_TGT0, T0(2, 0, 0, 1));
     rtc_write(qts, R_SET_TGT1, T1(4, 1, 26));
-    rtc_write(qts, R_CTRL, CTRL_EN | CTRL_ALARM_EN);
+    rtc_write(qts, R_CTRL, RTC_EN | RTC_ALARM_EN);
 
     /* +1 s: not due yet */
     qtest_clock_step(qts, NANOSECONDS_PER_SECOND);
@@ -203,7 +203,7 @@ static void test_alarm_irq(void)
     g_assert_cmphex(plic_pending(qts) & plic_bit, ==, plic_bit);
 
     /* Writing 1 to INTR_CLR clears the status and lowers the IRQ */
-    rtc_write(qts, R_CTRL, CTRL_EN | CTRL_ALARM_EN | CTRL_INTR_CLR);
+    rtc_write(qts, R_CTRL, RTC_EN | RTC_ALARM_EN | RTC_INTR_CLR);
     g_assert_cmphex(rtc_read(qts, R_INTR), ==, 0);
     g_assert_cmphex(plic_pending(qts) & plic_bit, ==, 0);
 
@@ -218,10 +218,10 @@ static void test_alarm_gated_by_enable(void)
     rtc_load_time(qts, T0(0, 0, 0, 1), T1(4, 1, 26));
     rtc_write(qts, R_SET_TGT0, T0(2, 0, 0, 1));
     rtc_write(qts, R_SET_TGT1, T1(4, 1, 26));
-    rtc_write(qts, R_CTRL, CTRL_EN | CTRL_ALARM_EN);
+    rtc_write(qts, R_CTRL, RTC_EN | RTC_ALARM_EN);
 
     /* Stop the RTC (keep the alarm enabled), then let time pass */
-    rtc_write(qts, R_CTRL, CTRL_ALARM_EN);
+    rtc_write(qts, R_CTRL, RTC_ALARM_EN);
     qtest_clock_step(qts, 3 * NANOSECONDS_PER_SECOND);
 
     g_assert_cmphex(rtc_read(qts, R_INTR), ==, 0);
@@ -242,7 +242,7 @@ static void test_set_time_twice(void)
 
     /* First load: 2026-06-19 12:15:30; the trigger reads back as 0. */
     rtc_load_time(qts, T0(30, 15, 12, 19), T1(4, 6, 26));
-    g_assert_cmphex(rtc_read(qts, R_CTRL) & CTRL_SET_TGGL, ==, 0);
+    g_assert_cmphex(rtc_read(qts, R_CTRL) & RTC_SET_TGGL, ==, 0);
     g_assert_cmphex(rtc_read(qts, R_CUR0) & T0_MASK, ==,
                     T0(30, 15, 12, 19));
     /* WEEK is derived from the date; only compare MON/YEAR. */
@@ -251,7 +251,7 @@ static void test_set_time_twice(void)
 
     /* Second load: re-asserting the trigger must load and replace. */
     rtc_load_time(qts, T0(10, 20, 8, 5), T1(2, 3, 27));
-    g_assert_cmphex(rtc_read(qts, R_CTRL) & CTRL_SET_TGGL, ==, 0);
+    g_assert_cmphex(rtc_read(qts, R_CTRL) & RTC_SET_TGGL, ==, 0);
     g_assert_cmphex(rtc_read(qts, R_CUR0) & T0_MASK, ==, T0(10, 20, 8, 5));
     g_assert_cmphex(rtc_read(qts, R_CUR1) & 0xfff0, ==,
                     T1(0, 3, 27) & 0xfff0);
@@ -277,7 +277,7 @@ static void test_alarm_after_time_jump(void)
 
     rtc_write(qts, R_SET_TGT0, T0(2, 0, 0, 1));
     rtc_write(qts, R_SET_TGT1, T1(4, 1, 27));
-    rtc_write(qts, R_CTRL, CTRL_EN | CTRL_ALARM_EN);
+    rtc_write(qts, R_CTRL, RTC_EN | RTC_ALARM_EN);
 
     g_assert_cmphex(rtc_read(qts, R_INTR), ==, 0);
     qtest_clock_step(qts, NANOSECONDS_PER_SECOND);
@@ -293,14 +293,14 @@ static void test_load_while_stopped(void)
 {
     QTestState *qts = rtc_qtest_init();
 
-    rtc_write(qts, R_CTRL, CTRL_EN);
+    rtc_write(qts, R_CTRL, RTC_EN);
     qtest_clock_step(qts, NANOSECONDS_PER_SECOND);
 
     rtc_write(qts, R_CTRL, 0);                              /* 停表 */
     rtc_write(qts, R_SET_TGT0, T0(30, 15, 12, 19));
     rtc_write(qts, R_SET_TGT1, T1(4, 6, 26));
-    rtc_write(qts, R_CTRL, CTRL_SET_TGGL);                  /* en=0 时装载 */
-    rtc_write(qts, R_CTRL, CTRL_EN);                        /* 重新开表 */
+    rtc_write(qts, R_CTRL, RTC_SET_TGGL);                  /* en=0 时装载 */
+    rtc_write(qts, R_CTRL, RTC_EN);                        /* 重新开表 */
 
     g_assert_cmphex(rtc_read(qts, R_CUR0) & T0_MASK, ==, T0(30, 15, 12, 19));
     g_assert_cmphex(rtc_read(qts, R_CUR1) & 0xfff0, ==,
@@ -324,7 +324,7 @@ static void test_warl_invalid_fields(void)
     rtc_write(qts, R_SET_TGT0, RAW0(10, 20, 8, 0));
     rtc_write(qts, R_SET_TGT1, RAW1(0, 0, 26));
 
-    rtc_write(qts, R_CTRL, CTRL_EN | CTRL_SET_TGGL);
+    rtc_write(qts, R_CTRL, RTC_EN | RTC_SET_TGGL);
 
     /* day is loaded as 1 */
     g_assert_cmphex(rtc_read(qts, R_CUR0) & T0_MASK, ==, T0(10, 20, 8, 1));
@@ -351,7 +351,7 @@ static void test_stop_and_resume(void)
     g_assert_cmphex(rtc_read(qts, R_CUR0) & T0_MASK, ==,
                     T0(31, 15, 12, 19));
 
-    rtc_write(qts, R_CTRL, CTRL_EN);            /* resume */
+    rtc_write(qts, R_CTRL, RTC_EN);            /* resume */
     g_assert_cmphex(rtc_read(qts, R_CUR0) & T0_MASK, ==,
                     T0(31, 15, 12, 19));
     qtest_clock_step(qts, NANOSECONDS_PER_SECOND);

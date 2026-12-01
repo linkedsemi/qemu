@@ -182,6 +182,7 @@ config RISCV_LINKEDSEMI_C
     select SIFIVE_TEST
     select SSI_M25P80
     select LINKEDSEMI_RTC
+    select LINKEDSEMI_WDT
 
 config CBQRI_EXAMPLE_SOC
     bool

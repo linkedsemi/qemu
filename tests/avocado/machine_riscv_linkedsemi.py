@@ -1,7 +1,7 @@
 # Functional tests that boot Linux on the Linkedsemi CMU910PIX
 # (linkedsemi_c) machine and exercise the modelled devices: the RTC through
-# the vendor rtc-ls2010 driver, and the USB 2.0 host controllers through the
-# in-tree xhci-plat driver.
+# the vendor rtc-ls2010 driver, and the USB 2.0 / USB 3.0 host controllers
+# through the in-tree xhci-plat driver.
 #
 # Copyright (c) 2026 Linkedsemi. All rights reserved.
 #
@@ -186,10 +186,11 @@ class LinkedsemiRtc(LinkedsemiMachine):
 
 class LinkedsemiUsb(LinkedsemiMachine):
     """
-    USB 2.0 host controllers (DWC_usb3 cores in USB 2.0-only mode).
+    USB host controllers: two DWC_usb3 cores in USB 3.0 configuration (one
+    SuperSpeed port each) and two in USB 2.0-only mode.
 
-    The machine describes them as "generic-xhci" nodes, so the vendor kernel
-    drives them through the in-tree xhci-plat driver; the register level
+    The machine describes all four as "generic-xhci" nodes, so the vendor
+    kernel drives them through the in-tree xhci-plat driver; the register level
     details are covered by tests/qtest/linkedsemi-usb-test.c.
 
     :avocado: tags=accel:tcg
@@ -209,12 +210,14 @@ class LinkedsemiUsb(LinkedsemiMachine):
             '-drive', 'if=none,file=%s,format=raw,id=usbstick' % img,
             '-device', 'usb-storage,drive=usbstick'))
 
-        # Both controllers must have probed and registered a USB2 root hub.
+        # All four controllers must have probed and registered a root hub; the
+        # USB 3.0 pair adds a SuperSpeed root hub each, so six buses in total.
         hosts_cmd = (
-            'R=USB-HOSTS; F=USB-NOHOST; '
-            'N=$(dmesg | grep -c "xHCI Host Controller"); '
+            'R=USB-HOSTS; F=USB-NOHOST; C=0; '
+            'for a in 94000000 94100000 94200000 94280000; do '
+            'dmesg | grep -q "io mem 0x$a" && C=$((C + 1)); done; '
             'H=$(ls /sys/bus/usb/devices | grep -c "^usb"); '
-            'if [ "$N" -ge 2 ] && [ "$H" -eq 2 ]; then echo "RESULT-$R"; '
+            'if [ "$C" -eq 4 ] && [ "$H" -eq 6 ]; then echo "RESULT-$R"; '
             'else echo "RESULT-$F"; fi')
         exec_command_and_wait_for_pattern(self, hosts_cmd, 'RESULT-USB-HOSTS',
                                           'RESULT-USB-NOHOST')
@@ -244,6 +247,57 @@ class LinkedsemiUsb(LinkedsemiMachine):
         # the backing file.
         with open(img, 'rb') as f:
             self.assertIn(b'usb-roundtrip', f.read())
+
+    def test_usb3_superspeed(self):
+        """
+        The USB 3.0 pair exposes one SuperSpeed port each.
+
+        Attaching the stick to the SS port of the first USB 3.0 controller must
+        enumerate it at 5000 Mb/s (QEMU's usb-storage advertises SuperSpeed in
+        its descriptors), and a FAT round-trip must still work.
+        """
+        img = self.make_usb_image('ssstick.img')
+        self.boot_linux(extra_args=(
+            '-drive', 'if=none,file=%s,format=raw,id=ssstick' % img,
+            # usb-bus.0 is the first controller in linkedsemi_c_usbs[], i.e.
+            # usb300 @ 0x9400_0000; its SS port is port 3, claimed first when
+            # the device is attached without a port= override.
+            '-device', 'usb-storage,drive=ssstick,bus=usb-bus.0'))
+
+        # Only the USB 2.0-only cores report an empty USB3 root hub.
+        layout_cmd = (
+            'R=USB3-LAYOUT; F=USB3-NOLAYOUT; '
+            'SS=$(cat /sys/bus/usb/devices/usb*/speed | grep -c "^5000$"); '
+            'E=$(dmesg | grep -c "USB3 root hub has no ports"); '
+            'if [ "$SS" -eq 2 ] && [ "$E" -eq 2 ]; then echo "RESULT-$R"; '
+            'else echo "RESULT-$F"; fi')
+        exec_command_and_wait_for_pattern(self, layout_cmd,
+                                          'RESULT-USB3-LAYOUT',
+                                          'RESULT-USB3-NOLAYOUT')
+
+        # The stick itself must sit on the SuperSpeed port.
+        wait_for_usb_blockdev(self, '/dev/sda', True)
+        speed_cmd = (
+            'R=USB3-SPEED; F=USB3-SLOW; '
+            'S=$(for d in /sys/bus/usb/devices/*-*; do '
+            '[ -f "$d/speed" ] && cat "$d/speed"; done | grep -c "^5000$"); '
+            'if [ "$S" -eq 1 ]; then echo "RESULT-$R"; '
+            'else echo "RESULT-$F"; fi')
+        exec_command_and_wait_for_pattern(self, speed_cmd, 'RESULT-USB3-SPEED',
+                                          'RESULT-USB3-SLOW')
+
+        rw_cmd = (
+            'R=USB3-RW; F=USB3-RWFAIL; mkdir -p /mnt; '
+            'if mkfs.vfat /dev/sda >/dev/null 2>&1 && mount /dev/sda /mnt'
+            ' && echo ss-roundtrip > /mnt/probe.txt && sync'
+            ' && umount /mnt && mount /dev/sda /mnt'
+            ' && [ "$(cat /mnt/probe.txt)" = ss-roundtrip ]; then '
+            'umount /mnt; echo "RESULT-$R"; else echo "RESULT-$F"; fi')
+        exec_command_and_wait_for_pattern(self, rw_cmd, 'RESULT-USB3-RW',
+                                          'RESULT-USB3-RWFAIL')
+
+        with open(img, 'rb') as f:
+            self.assertIn(b'ss-roundtrip', f.read())
 
     def test_usb_hotplug(self):
         """

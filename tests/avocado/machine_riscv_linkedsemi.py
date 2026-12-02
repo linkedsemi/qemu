@@ -1,11 +1,14 @@
-# Functional test that boots Linux on the Linkedsemi CMU910PIX (linkedsemi_c)
-# machine and exercises the RTC through the vendor rtc-ls2010 driver.
+# Functional tests that boot Linux on the Linkedsemi CMU910PIX
+# (linkedsemi_c) machine and exercise the modelled devices: the RTC through
+# the vendor rtc-ls2010 driver, and the USB 2.0 host controllers through the
+# in-tree xhci-plat driver.
 #
 # Copyright (c) 2026 Linkedsemi. All rights reserved.
 #
 # This work is licensed under the terms of the GNU GPL, version 2 or
 # later.  See the COPYING file in the top-level directory.
 
+import asyncio
 import os
 
 from avocado_qemu import QemuSystemTest
@@ -16,6 +19,9 @@ FW_ENV = 'LEDSEMI_FW_DIR'
 FW_FILES = ('fw_dynamic.bin', 'Image', 'busybox.cpio', 'zero_stage_boot.bin')
 BOOT_PATTERN = 'Run /init as init process'
 SHELL_PATTERN = '~ #'
+
+# Size of the raw images used to back the emulated USB sticks
+USB_STICK_SIZE = 16 * 1024 * 1024
 
 
 class LinkedsemiMachine(QemuSystemTest):
@@ -43,7 +49,7 @@ class LinkedsemiMachine(QemuSystemTest):
                         % (fw_dir, ', '.join(missing), FW_ENV))
         self.fw = {f: os.path.join(fw_dir, f) for f in FW_FILES}
 
-    def boot_linux(self):
+    def boot_linux(self, extra_args=(), enable_qmp=False):
         """
         Boot firmware + kernel + initramfs and wait for the shell prompt.
 
@@ -52,10 +58,19 @@ class LinkedsemiMachine(QemuSystemTest):
         '-serial chardev:console' by set_console() (UART12 is serial_hd(0) on
         this machine).
 
-        QMP is not needed here, and disabling it also keeps the test free of
-        the asyncio event loop that QEMUMonitorProtocol requires.
+        QMP is disabled unless a test needs to hotplug devices: it is the only
+        user of the asyncio event loop that QEMUMonitorProtocol requires, so
+        the other tests stay free of it.
         """
-        self.vm.set_qmp_monitor(enabled=False)
+        if enable_qmp:
+            # qemu.qmp's QEMUMonitorProtocol still calls
+            # asyncio.get_event_loop(), which Python 3.14 no longer creates
+            # implicitly; install a loop before asking for a QMP monitor.
+            try:
+                asyncio.get_event_loop()
+            except RuntimeError:
+                asyncio.set_event_loop(asyncio.new_event_loop())
+        self.vm.set_qmp_monitor(enabled=enable_qmp)
         self.vm.set_console()
         self.vm.add_args('-smp', '4', '-m', '4G',
                          '-bios', self.fw['fw_dynamic.bin'],
@@ -64,9 +79,41 @@ class LinkedsemiMachine(QemuSystemTest):
                          '-append', 'root=/dev/ram rdinit=/init',
                          '-device', 'loader,file=%s,addr=0x00c03f8000'
                                     % self.fw['zero_stage_boot.bin'])
+        self.vm.add_args(*extra_args)
         self.vm.launch()
         wait_for_console_pattern(self, BOOT_PATTERN)
         wait_for_console_pattern(self, SHELL_PATTERN)
+
+    def make_usb_image(self, name, size=USB_STICK_SIZE):
+        """
+        Create an empty raw image to back a USB mass storage device.
+
+        The guest formats it itself (busybox provides mkfs.vfat), so the test
+        does not depend on host-side dosfstools.
+        """
+        path = os.path.join(self.workdir, name)
+        with open(path, 'wb') as img:
+            img.truncate(size)
+        return path
+
+
+def wait_for_usb_blockdev(test, dev, present):
+    """
+    Wait in the guest until @dev appears (or goes away), then assert it.
+
+    USB enumeration finishes a few seconds after the shell prompt and
+    device_del is asynchronous, so poll inside the guest instead of guessing
+    a delay here.  The marker is built from a shell variable so that it does
+    not match the echo of the command line.
+    """
+    cond = '[ -b %s ]' % dev if present else '[ ! -b %s ]' % dev
+    marker = 'USB-PRESENT' if present else 'USB-GONE'
+    cmd = ('R=%s; F=USB-TIMEOUT; i=0; while ! %s && [ $i -lt 300 ]; do '
+           'i=$((i + 1)); sleep 0.1; done; '
+           'if %s; then echo "RESULT-$R"; else echo "RESULT-$F"; fi'
+           % (marker, cond, cond))
+    exec_command_and_wait_for_pattern(test, cmd, 'RESULT-' + marker,
+                                      'RESULT-USB-TIMEOUT')
 
 
 class LinkedsemiRtc(LinkedsemiMachine):
@@ -135,3 +182,93 @@ class LinkedsemiRtc(LinkedsemiMachine):
                     'then echo "ALARM-$OK"; else echo "ALARM-$BAD"; fi')
         exec_command_and_wait_for_pattern(self, fire_cmd,
                                           'ALARM-FIRED', 'ALARM-MISSED')
+
+
+class LinkedsemiUsb(LinkedsemiMachine):
+    """
+    USB 2.0 host controllers (DWC_usb3 cores in USB 2.0-only mode).
+
+    The machine describes them as "generic-xhci" nodes, so the vendor kernel
+    drives them through the in-tree xhci-plat driver; the register level
+    details are covered by tests/qtest/linkedsemi-usb-test.c.
+
+    :avocado: tags=accel:tcg
+    :avocado: tags=arch:riscv64
+    :avocado: tags=machine:linkedsemi_c
+    :avocado: tags=cpu:c908v
+    :avocado: tags=os:linux
+    """
+
+    def test_usb_storage(self):
+        """
+        A usb-storage device enumerates as a SCSI disk and survives a
+        format/mount/write/unmount/remount cycle.
+        """
+        img = self.make_usb_image('usbstick.img')
+        self.boot_linux(extra_args=(
+            '-drive', 'if=none,file=%s,format=raw,id=usbstick' % img,
+            '-device', 'usb-storage,drive=usbstick'))
+
+        # Both controllers must have probed and registered a USB2 root hub.
+        hosts_cmd = (
+            'R=USB-HOSTS; F=USB-NOHOST; '
+            'N=$(dmesg | grep -c "xHCI Host Controller"); '
+            'H=$(ls /sys/bus/usb/devices | grep -c "^usb"); '
+            'if [ "$N" -ge 2 ] && [ "$H" -eq 2 ]; then echo "RESULT-$R"; '
+            'else echo "RESULT-$F"; fi')
+        exec_command_and_wait_for_pattern(self, hosts_cmd, 'RESULT-USB-HOSTS',
+                                          'RESULT-USB-NOHOST')
+
+        # The mass storage class driver picked the stick up...
+        wait_for_usb_blockdev(self, '/dev/sda', True)
+        msc_cmd = (
+            'R=USB-MSC; F=USB-NOMSC; '
+            'if dmesg | grep -q '
+            '"usb-storage.*USB Mass Storage device detected";'
+            ' then echo "RESULT-$R"; else echo "RESULT-$F"; fi')
+        exec_command_and_wait_for_pattern(self, msc_cmd, 'RESULT-USB-MSC',
+                                          'RESULT-USB-NOMSC')
+
+        # ...and a FAT filesystem written through it survives a remount.
+        rw_cmd = (
+            'R=USB-RW; F=USB-RWFAIL; mkdir -p /mnt; '
+            'if mkfs.vfat /dev/sda >/dev/null 2>&1 && mount /dev/sda /mnt'
+            ' && echo usb-roundtrip > /mnt/probe.txt && sync'
+            ' && umount /mnt && mount /dev/sda /mnt'
+            ' && [ "$(cat /mnt/probe.txt)" = usb-roundtrip ]; then '
+            'umount /mnt; echo "RESULT-$R"; else echo "RESULT-$F"; fi')
+        exec_command_and_wait_for_pattern(self, rw_cmd, 'RESULT-USB-RW',
+                                          'RESULT-USB-RWFAIL')
+
+        # The payload really travelled through the emulated xHCI DMA path into
+        # the backing file.
+        with open(img, 'rb') as f:
+            self.assertIn(b'usb-roundtrip', f.read())
+
+    def test_usb_hotplug(self):
+        """
+        A usb-storage device hotplugged through QMP becomes /dev/sda and
+        disappears again when it is unplugged.
+        """
+        img = self.make_usb_image('hotstick.img', 8 * 1024 * 1024)
+        self.boot_linux(enable_qmp=True, extra_args=(
+            '-drive', 'if=none,file=%s,format=raw,id=hotstick' % img))
+
+        # The port starts empty.
+        wait_for_usb_blockdev(self, '/dev/sda', False)
+
+        self.vm.cmd('device_add', driver='usb-storage', id='usbdisk0',
+                    drive='hotstick')
+        wait_for_usb_blockdev(self, '/dev/sda', True)
+
+        # 8 MiB / 512 bytes = 16384 sectors, i.e. the image above and not
+        # some other drive.
+        size_cmd = (
+            'R=USB-SIZE; F=USB-SIZEFAIL; '
+            'if [ "$(cat /sys/block/sda/size)" = 16384 ]; then '
+            'echo "RESULT-$R"; else echo "RESULT-$F"; fi')
+        exec_command_and_wait_for_pattern(self, size_cmd, 'RESULT-USB-SIZE',
+                                          'RESULT-USB-SIZEFAIL')
+
+        self.vm.cmd('device_del', id='usbdisk0')
+        wait_for_usb_blockdev(self, '/dev/sda', False)

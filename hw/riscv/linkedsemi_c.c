@@ -64,7 +64,17 @@
 #define LINKEDSEMI_C_WDT7_IRQ 111
 #define LINKEDSEMI_C_USB2_00_IRQ 67
 #define LINKEDSEMI_C_USB2_01_IRQ 66
+#define LINKEDSEMI_C_USB3_00_IRQ 65
+#define LINKEDSEMI_C_USB3_01_IRQ 64
 
+/*
+ * The four USB controllers are Synopsys DWC_usb3 cores driven through QEMU's
+ * generic xHCI model (UM 3.34 for the USB 2.0-only pair, 3.35 for the USB 3.0
+ * pair).  The register file of one core is 64 KiB: the standard xHCI blocks in
+ * the low 16 KiB and the Synopsys global block from 0xC100 on.  The vendor DTS
+ * describes exactly that size ("xhci0: usb@94000000 { reg = <0x0 0x94000000
+ * 0x0 0x10000>; }"), so advertise 64 KiB instead of the full AXI window.
+ */
 #define LINKEDSEMI_C_USB_REG_SIZE (64 * KiB)
 
 /*
@@ -140,6 +150,9 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
     [LINKEDSEMI_C_WDT0]         = { 0x0001301000,    4 * KiB },
     [LINKEDSEMI_C_WDT7]         = { 0x006050F000,    4 * KiB },
+    /* UM 3.1 (memory map), p.41: usb0_s / usb1_s (USB 3.0), 1 MiB each */
+    [LINKEDSEMI_C_USB3_00]      = { 0x0094000000,    1 * MiB },
+    [LINKEDSEMI_C_USB3_01]      = { 0x0094100000,    1 * MiB },
     /* UM 3.1 (memory map), p.41: usb2p00_s / usb2p01_s, 512 KiB each */
     [LINKEDSEMI_C_USB2_00]      = { 0x0094200000,    512 * KiB },
     [LINKEDSEMI_C_USB2_01]      = { 0x0094280000,    512 * KiB },
@@ -161,12 +174,30 @@ static const struct {
     { LINKEDSEMI_C_WDT7, LINKEDSEMI_C_WDT7_IRQ },
 };
 
+/*
+ * USB host controllers modelled on this machine.
+ *
+ * Four DWC_usb3 cores in two flavours:
+ *
+ *  - usb300/usb301 are the USB 3.0 pair: one SuperSpeed port on PIPE3 plus one
+ *    U2 port (UM 3.35, HCSPARAMS1.MAXPORTS = 2 and GHWPARAMS3.SSPHY_INTERFACE
+ *    = 1 on p.4187).  The vendor DTS only describes usb300 ("xhci0", IRQ 65).
+ *  - usb200/usb201 are USB 2.0-only: one U2 port and no SS port (UM 3.34,
+ *    "in USB 2.0-only mode the host_num_u3_port signal is zero", p.4024).
+ *
+ * u2_ports/u3_ports are the xHCI p2/p3 properties, not the datasheet values;
+ * see linkedsemi_c_usb_create() for why they differ.
+ */
 static const struct {
     int memmap_idx;
     int irq;
+    int u2_ports;
+    int u3_ports;
 } linkedsemi_c_usbs[] = {
-    { LINKEDSEMI_C_USB2_00, LINKEDSEMI_C_USB2_00_IRQ },
-    { LINKEDSEMI_C_USB2_01, LINKEDSEMI_C_USB2_01_IRQ },
+    { LINKEDSEMI_C_USB3_00, LINKEDSEMI_C_USB3_00_IRQ, 2, 1 },
+    { LINKEDSEMI_C_USB3_01, LINKEDSEMI_C_USB3_01_IRQ, 2, 1 },
+    { LINKEDSEMI_C_USB2_00, LINKEDSEMI_C_USB2_00_IRQ, 2, 0 },
+    { LINKEDSEMI_C_USB2_01, LINKEDSEMI_C_USB2_01_IRQ, 2, 0 },
 };
 
 static void create_fdt_root(void *fdt)
@@ -755,34 +786,38 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
 }
 
 /*
- * Create one USB 2.0 host controller.
+ * Create one USB host controller.
  *
- * The core is a DWC_usb3 in USB 2.0-only mode (UM 3.34) driven through
- * QEMU's generic xHCI model.
+ * All four cores are DWC_usb3 instances driven through QEMU's generic xHCI
+ * model; u2_ports/u3_ports select how many USB 2.0 and SuperSpeed root ports
+ * the core exposes.
  */
-static void linkedsemi_c_usb_create(hwaddr base, hwaddr size, qemu_irq irq)
+static void linkedsemi_c_usb_create(hwaddr base, hwaddr size, qemu_irq irq,
+                                    int u2_ports, int u3_ports)
 {
     DeviceState *usb = qdev_new(TYPE_XHCI_SYSBUS);
     g_autofree char *fence_name =
         g_strdup_printf("linkedsemi_c.usb@%" HWADDR_PRIx "-tail", base);
 
     /*
-     * UM 3.34 reports a single U2 root port (HCSPARAMS1, p.4023) and 64
-     * device slots, but two properties need care:
+     * UM 3.34 / 3.35 report 64 device slots and one interrupter, but two
+     * properties need care:
      *
      *  - 'slots' has to be set explicitly.  xhci-sysbus declares it with
      *    a default, yet instance_init re-initialises the embedded
      *    XHCIState afterwards, leaving numslots at 0, which
      *    usb_xhci_init() then clamps to 1: a controller that can host
      *    exactly one USB device.
-     *  - 'p2' is 2 rather than the hardware's 1 because QEMU inserts a
-     *    USB 1.1 hub whenever a device claims the last free port of a
-     *    bus (hw/usb/bus.c:413).  With a single port every device would
-     *    then run at full speed behind that hub instead of the 480 Mb/s
-     *    the controller supports.
+     *  - the port counts exceed the datasheet's.  QEMU inserts a USB 1.1
+     *    hub whenever a device claims the last free port of a bus
+     *    (hw/usb/bus.c:413), so a single-port controller would run every
+     *    device at 12 Mb/s behind that hub; and a SuperSpeed port only
+     *    accepts SuperSpeed devices (usb_check_attach() rejects slower
+     *    ones), so the USB 3.0 cores keep a spare U2 port for high-speed
+     *    devices next to the SS port.
      */
-    qdev_prop_set_uint32(usb, "p2", 2);
-    qdev_prop_set_uint32(usb, "p3", 0);
+    qdev_prop_set_uint32(usb, "p2", u2_ports);
+    qdev_prop_set_uint32(usb, "p3", u3_ports);
     qdev_prop_set_uint32(usb, "slots", 64);
     qdev_prop_set_uint32(usb, "intrs", 1);
     sysbus_realize_and_unref(SYS_BUS_DEVICE(usb), &error_fatal);
@@ -791,8 +826,9 @@ static void linkedsemi_c_usb_create(hwaddr base, hwaddr size, qemu_irq irq)
 
     /*
      * QEMU's xHCI model only decodes the low 16 KiB of the register file,
-     * so fence the rest of the 512 KiB AXI window: unknown accesses then
-     * read as zero instead of hitting unassigned memory.
+     * so fence the rest of the AXI window (512 KiB for the USB 2.0 cores,
+     * 1 MiB for the USB 3.0 ones): unknown accesses then read as zero
+     * instead of hitting unassigned memory.
      */
     create_unimplemented_device(fence_name, base + XHCI_LEN_REGS,
                                 size - XHCI_LEN_REGS);
@@ -988,13 +1024,15 @@ static void linkedsemi_c_init(MachineState *machine)
             irqs[linkedsemi_c_wdts[i].irq]);
     }
 
-    /* USB 2.0 host controllers (USB 2.0-only DWC_usb3 cores, UM 3.34) */
+    /* USB host controllers: USB 3.0 pair (usb300/301) + USB 2.0 pair */
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_usbs); i++) {
         int idx = linkedsemi_c_usbs[i].memmap_idx;
 
         linkedsemi_c_usb_create(linkedsemi_c_memmap[idx].base,
                                 linkedsemi_c_memmap[idx].size,
-                                irqs[linkedsemi_c_usbs[i].irq]);
+                                irqs[linkedsemi_c_usbs[i].irq],
+                                linkedsemi_c_usbs[i].u2_ports,
+                                linkedsemi_c_usbs[i].u3_ports);
     }
 
     /* SDHCI (Synopsys DWC_mshc), v3-compatible register set */

@@ -38,6 +38,7 @@
 #include "hw/i2c/linkedsemi_i2c.h"
 #include "hw/rtc/linkedsemi_rtc.h"
 #include "hw/watchdog/linkedsemi_wdt.h"
+#include "hw/usb/hcd-xhci-sysbus.h"
 #include "hw/sd/sdhci.h"
 #include "hw/dma/dma-hs.h"
 #include "hw/or-irq.h"
@@ -61,6 +62,10 @@
 #define LINKEDSEMI_C_RTC_IRQ 116
 #define LINKEDSEMI_C_WDT0_IRQ 2
 #define LINKEDSEMI_C_WDT7_IRQ 111
+#define LINKEDSEMI_C_USB2_00_IRQ 67
+#define LINKEDSEMI_C_USB2_01_IRQ 66
+
+#define LINKEDSEMI_C_USB_REG_SIZE (64 * KiB)
 
 /*
  * The SoC integrates a Synopsys DWC_mshc (SDHCI v4.20).  QEMU's generic
@@ -135,6 +140,9 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
     [LINKEDSEMI_C_WDT0]         = { 0x0001301000,    4 * KiB },
     [LINKEDSEMI_C_WDT7]         = { 0x006050F000,    4 * KiB },
+    /* UM 3.1 (memory map), p.41: usb2p00_s / usb2p01_s, 512 KiB each */
+    [LINKEDSEMI_C_USB2_00]      = { 0x0094200000,    512 * KiB },
+    [LINKEDSEMI_C_USB2_01]      = { 0x0094280000,    512 * KiB },
 };
 
 /*
@@ -151,6 +159,14 @@ static const struct {
 } linkedsemi_c_wdts[] = {
     { LINKEDSEMI_C_WDT0, LINKEDSEMI_C_WDT0_IRQ },
     { LINKEDSEMI_C_WDT7, LINKEDSEMI_C_WDT7_IRQ },
+};
+
+static const struct {
+    int memmap_idx;
+    int irq;
+} linkedsemi_c_usbs[] = {
+    { LINKEDSEMI_C_USB2_00, LINKEDSEMI_C_USB2_00_IRQ },
+    { LINKEDSEMI_C_USB2_01, LINKEDSEMI_C_USB2_01_IRQ },
 };
 
 static void create_fdt_root(void *fdt)
@@ -548,6 +564,31 @@ static void create_fdt_wdt(void *fdt, const struct MemMapEntry *mmap,
 }
 
 
+static void create_fdt_usb(void *fdt, const struct MemMapEntry *mmap,
+                           int idx, int irq, uint32_t plic_phandle)
+{
+    /*
+     * The vendor kernel binds these controllers through xhci-plat and its
+     * board DTS only ever uses the "generic-xhci" compatible (CONFIG_USB_DWC3
+     * is disabled in the shipped kernel), so keep that string; there is no
+     * DWC3 glue node above the controller.
+     */
+    char *nodename = g_strdup_printf("/soc/usb@%lx", (long)mmap[idx].base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "generic-xhci");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[idx].base),
+                           LOW_CELL(mmap[idx].base),
+                           HI_CELL(LINKEDSEMI_C_USB_REG_SIZE),
+                           LOW_CELL(LINKEDSEMI_C_USB_REG_SIZE));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", irq, 4);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+    g_free(nodename);
+}
+
+
 static void create_fdt_sdhci(void *fdt, const struct MemMapEntry *mmap,
                              uint32_t plic_phandle, uint32_t clk_phandle)
 {
@@ -704,9 +745,57 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                        linkedsemi_c_wdts[i].irq, plic_phandle);
     }
     create_fdt_sdhci(fdt, mmap, plic_phandle, core_clk_phandle);
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_usbs); i++) {
+        create_fdt_usb(fdt, mmap, linkedsemi_c_usbs[i].memmap_idx,
+                       linkedsemi_c_usbs[i].irq, plic_phandle);
+    }
 
     g_free(intc_phandles);
     return fdt;
+}
+
+/*
+ * Create one USB 2.0 host controller.
+ *
+ * The core is a DWC_usb3 in USB 2.0-only mode (UM 3.34) driven through
+ * QEMU's generic xHCI model.
+ */
+static void linkedsemi_c_usb_create(hwaddr base, hwaddr size, qemu_irq irq)
+{
+    DeviceState *usb = qdev_new(TYPE_XHCI_SYSBUS);
+    g_autofree char *fence_name =
+        g_strdup_printf("linkedsemi_c.usb@%" HWADDR_PRIx "-tail", base);
+
+    /*
+     * UM 3.34 reports a single U2 root port (HCSPARAMS1, p.4023) and 64
+     * device slots, but two properties need care:
+     *
+     *  - 'slots' has to be set explicitly.  xhci-sysbus declares it with
+     *    a default, yet instance_init re-initialises the embedded
+     *    XHCIState afterwards, leaving numslots at 0, which
+     *    usb_xhci_init() then clamps to 1: a controller that can host
+     *    exactly one USB device.
+     *  - 'p2' is 2 rather than the hardware's 1 because QEMU inserts a
+     *    USB 1.1 hub whenever a device claims the last free port of a
+     *    bus (hw/usb/bus.c:413).  With a single port every device would
+     *    then run at full speed behind that hub instead of the 480 Mb/s
+     *    the controller supports.
+     */
+    qdev_prop_set_uint32(usb, "p2", 2);
+    qdev_prop_set_uint32(usb, "p3", 0);
+    qdev_prop_set_uint32(usb, "slots", 64);
+    qdev_prop_set_uint32(usb, "intrs", 1);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(usb), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(usb), 0, base);
+    sysbus_connect_irq(SYS_BUS_DEVICE(usb), 0, irq);
+
+    /*
+     * QEMU's xHCI model only decodes the low 16 KiB of the register file,
+     * so fence the rest of the 512 KiB AXI window: unknown accesses then
+     * read as zero instead of hitting unassigned memory.
+     */
+    create_unimplemented_device(fence_name, base + XHCI_LEN_REGS,
+                                size - XHCI_LEN_REGS);
 }
 
 static void linkedsemi_c_init(MachineState *machine)
@@ -897,6 +986,15 @@ static void linkedsemi_c_init(MachineState *machine)
         linkedsemi_wdt_create(
             linkedsemi_c_memmap[linkedsemi_c_wdts[i].memmap_idx].base,
             irqs[linkedsemi_c_wdts[i].irq]);
+    }
+
+    /* USB 2.0 host controllers (USB 2.0-only DWC_usb3 cores, UM 3.34) */
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_usbs); i++) {
+        int idx = linkedsemi_c_usbs[i].memmap_idx;
+
+        linkedsemi_c_usb_create(linkedsemi_c_memmap[idx].base,
+                                linkedsemi_c_memmap[idx].size,
+                                irqs[linkedsemi_c_usbs[i].irq]);
     }
 
     /* SDHCI (Synopsys DWC_mshc), v3-compatible register set */

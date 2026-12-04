@@ -176,6 +176,8 @@ config RISCV_LINKEDSEMI_C
     select DWC_SSI
     select LINKEDSEMI_DWMAC
     select LINKEDSEMI_I2C
+    select LINKEDSEMI_I3C
+    select I3C_DEVICES
     select OR_IRQ
     select RISCV_ACLINT
     select SIFIVE_PLIC

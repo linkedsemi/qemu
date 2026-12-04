@@ -1637,7 +1637,8 @@ static void linkedsemi_i2c_realize(DeviceState *dev, Error **errp)
     if (s->i2c_bus) {
         s->bus = s->i2c_bus;
     } else {
-        s->bus = i2c_init_bus(dev, "i2c");
+        g_autofree char *name = g_strdup_printf("i2c.%u", s->device_id);
+        s->bus = i2c_init_bus(dev, name);
     }
 
     memory_region_init_io(&s->iomem, OBJECT(dev), &linkedsemi_i2c_ops, s,
@@ -1721,6 +1722,7 @@ static Property linkedsemi_i2c_properties[] = {
     DEFINE_PROP_LINK("i2c-bus", LinkedSemiI2CState, i2c_bus,
                      TYPE_I2C_BUS, I2CBus *),
     DEFINE_PROP_BOOL("target-mode", LinkedSemiI2CState, target_mode, true),
+    DEFINE_PROP_UINT8("device-id", LinkedSemiI2CState, device_id, 0),
     DEFINE_PROP_END_OF_LIST(),
 };
 
@@ -1768,11 +1770,13 @@ DEFINE_TYPES(linkedsemi_i2c_types)
  *
  * Returns: pointer to the created DeviceState
  */
-DeviceState *linkedsemi_i2c_create(hwaddr addr, qemu_irq irq, I2CBus *bus)
+DeviceState *linkedsemi_i2c_create(hwaddr addr, qemu_irq irq, I2CBus *bus,
+                                   uint8_t device_id)
 {
     DeviceState *dev = qdev_new(TYPE_LINKEDSEMI_I2C);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
 
+    qdev_prop_set_uint8(dev, "device-id", device_id);
     if (bus) {
         object_property_set_link(OBJECT(dev), "i2c-bus", OBJECT(bus),
                                  &error_fatal);

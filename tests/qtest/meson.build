@@ -257,6 +257,7 @@ qtests_riscv64 = \
                                                               'dw-dma-hs-test',
                                                               'dwc-ssi-hs-test',
                                                               'linkedsemi-i2c-test',
+                                                              'linkedsemi-i3c-test',
                                                               'linkedsemi-sdhci-test',
                                                               'linkedsemi-rtc-test',
                                                               'linkedsemi-usb-test',

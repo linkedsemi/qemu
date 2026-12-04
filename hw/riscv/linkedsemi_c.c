@@ -36,6 +36,7 @@
 #include "hw/net/linkedsemi_dwmac.h"
 #include "hw/ssi/dwc_ssi.h"
 #include "hw/i2c/linkedsemi_i2c.h"
+#include "hw/i3c/linkedsemi_i3c.h"
 #include "hw/rtc/linkedsemi_rtc.h"
 #include "hw/watchdog/linkedsemi_wdt.h"
 #include "hw/usb/hcd-xhci-sysbus.h"
@@ -58,6 +59,7 @@
 #define LINKEDSEMI_C_AXI_DMA_IRQ 50
 #define LINKEDSEMI_C_UART12_IRQ 71
 #define LINKEDSEMI_C_I2C0_IRQ 45
+#define LINKEDSEMI_C_I3C0_IRQ 37
 #define LINKEDSEMI_C_SDHCI_IRQ 60
 #define LINKEDSEMI_C_RTC_IRQ 116
 #define LINKEDSEMI_C_WDT0_IRQ 2
@@ -146,6 +148,7 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_SRAM2]        = { 0x0000600000,    1 * MiB },
     [LINKEDSEMI_C_AXI2SRAM]     = { 0x00B0000000,    128 * MiB },
     [LINKEDSEMI_C_I2C0]         = { 0x0096002000,    4 * KiB },
+    [LINKEDSEMI_C_I3C0]          = { 0x0001304000,    4 * KiB },
     [LINKEDSEMI_C_SDHCI]        = { 0x0092000000,    16 * KiB },
     [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
     [LINKEDSEMI_C_WDT0]         = { 0x0001301000,    4 * KiB },
@@ -552,6 +555,37 @@ static void create_fdt_i2c(void *fdt, const struct MemMapEntry *mmap,
 }
 
 
+static void create_fdt_i3c(void *fdt, const struct MemMapEntry *mmap,
+                           uint32_t plic_phandle)
+{
+    char *nodename = g_strdup_printf("/soc/i3c@%lx",
+                                     (long)mmap[LINKEDSEMI_C_I3C0].base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "linkedsemi,i3c");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_I3C0].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_I3C0].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_I3C0].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_I3C0].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_I3C0_IRQ, 0x4);
+    /*
+     * Timing values are software-visible estimates only; this model does not
+     * simulate wire timing.  The clock is the SoC PCLK used by the driver's
+     * SCL divider calculation.
+     */
+    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 50000000);
+    qemu_fdt_setprop_cell(fdt, nodename, "i3c-scl-hz", 1000000);
+    qemu_fdt_setprop_cell(fdt, nodename, "i2c-scl-hz", 400000);
+    qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 3);
+    qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+    g_free(nodename);
+}
+
+
 static void create_fdt_rtc(void *fdt, const struct MemMapEntry *mmap,
                            uint32_t plic_phandle)
 {
@@ -770,6 +804,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                      ahb_dma_phandle);
     create_fdt_axi_dma(fdt, mmap, plic_phandle, core_clk_phandle);
     create_fdt_i2c(fdt, mmap, plic_phandle);
+    create_fdt_i3c(fdt, mmap, plic_phandle);
     create_fdt_rtc(fdt, mmap, plic_phandle);
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_wdts); i++) {
         create_fdt_wdt(fdt, mmap, linkedsemi_c_wdts[i].memmap_idx,
@@ -1011,7 +1046,11 @@ static void linkedsemi_c_init(MachineState *machine)
 
     /* Linkedsemi I2C controller */
     linkedsemi_i2c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I2C0].base,
-                          irqs[LINKEDSEMI_C_I2C0_IRQ], NULL);
+                          irqs[LINKEDSEMI_C_I2C0_IRQ], NULL, 0);
+
+    /* Linkedsemi I3C SDR-only controller */
+    linkedsemi_i3c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I3C0].base,
+                          irqs[LINKEDSEMI_C_I3C0_IRQ], NULL, 0);
 
     /* Linkedsemi RTC */
     linkedsemi_rtc_create(linkedsemi_c_memmap[LINKEDSEMI_C_RTC].base,

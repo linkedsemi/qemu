@@ -236,3 +236,6 @@ config CSKY_FFT
 
 config CSKY_MCA
     bool
+
+config LINKEDSEMI_PWM
+    bool

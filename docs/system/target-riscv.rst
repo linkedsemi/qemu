@@ -72,6 +72,14 @@ undocumented; you can get a complete list by running
    riscv/virt
    riscv/xiaohui
 
+..
+   The linkedsemi_c (CMU910PIX) pages are Markdown only and deliberately
+   not listed here: docs/conf.py uses source_suffix = '.rst', so
+   system/riscv/cmu910*.md is not built by Sphinx.  Building them would
+   need myst-parser (and sphinxcontrib-mermaid for the state diagrams).
+   Sources: docs/system/riscv/cmu910.md (machine) plus cmu910-rtc.md,
+   cmu910-wdt.md, cmu910-pwm.md and cmu910-usb.md (per device).
+
 RISC-V CPU firmware
 -------------------
 

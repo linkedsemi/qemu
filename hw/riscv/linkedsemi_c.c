@@ -38,6 +38,7 @@
 #include "hw/i2c/linkedsemi_i2c.h"
 #include "hw/rtc/linkedsemi_rtc.h"
 #include "hw/watchdog/linkedsemi_wdt.h"
+#include "hw/misc/linkedsemi_fanpwm.h"
 #include "hw/usb/hcd-xhci-sysbus.h"
 #include "hw/sd/sdhci.h"
 #include "hw/dma/dma-hs.h"
@@ -66,6 +67,7 @@
 #define LINKEDSEMI_C_USB2_01_IRQ 66
 #define LINKEDSEMI_C_USB3_00_IRQ 65
 #define LINKEDSEMI_C_USB3_01_IRQ 64
+#define LINKEDSEMI_C_PWM_IRQ 129
 
 /*
  * The four USB controllers are Synopsys DWC_usb3 cores driven through QEMU's
@@ -148,6 +150,7 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_I2C0]         = { 0x0096002000,    4 * KiB },
     [LINKEDSEMI_C_SDHCI]        = { 0x0092000000,    16 * KiB },
     [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
+    [LINKEDSEMI_C_PWM]          = { 0x0042120000,    4 * KiB },
     [LINKEDSEMI_C_WDT0]         = { 0x0001301000,    4 * KiB },
     [LINKEDSEMI_C_WDT7]         = { 0x006050F000,    4 * KiB },
     /* UM 3.1 (memory map), p.41: usb0_s / usb1_s (USB 3.0), 1 MiB each */
@@ -574,6 +577,31 @@ static void create_fdt_rtc(void *fdt, const struct MemMapEntry *mmap,
 }
 
 
+static void create_fdt_pwm(void *fdt, const struct MemMapEntry *mmap,
+                           uint32_t plic_phandle)
+{
+    char *nodename = g_strdup_printf("/soc/pwm@%lx",
+                                     (long)mmap[LINKEDSEMI_C_PWM].base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "linkedsemi,ls-pwm");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_PWM].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_PWM].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_PWM].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_PWM].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_PWM_IRQ, 4);
+    qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency",
+                          LINKEDSEMI_PWM_CLK_HZ);
+    qemu_fdt_setprop_cell(fdt, nodename, "prescaler", 0);
+    qemu_fdt_setprop_cell(fdt, nodename, "linkedsemi,num-channels", 8);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+    g_free(nodename);
+}
+
+
 static void create_fdt_wdt(void *fdt, const struct MemMapEntry *mmap,
                            int idx, int irq, uint32_t plic_phandle)
 {
@@ -771,6 +799,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     create_fdt_axi_dma(fdt, mmap, plic_phandle, core_clk_phandle);
     create_fdt_i2c(fdt, mmap, plic_phandle);
     create_fdt_rtc(fdt, mmap, plic_phandle);
+    create_fdt_pwm(fdt, mmap, plic_phandle);
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_wdts); i++) {
         create_fdt_wdt(fdt, mmap, linkedsemi_c_wdts[i].memmap_idx,
                        linkedsemi_c_wdts[i].irq, plic_phandle);
@@ -1016,6 +1045,10 @@ static void linkedsemi_c_init(MachineState *machine)
     /* Linkedsemi RTC */
     linkedsemi_rtc_create(linkedsemi_c_memmap[LINKEDSEMI_C_RTC].base,
                           irqs[LINKEDSEMI_C_RTC_IRQ]);
+
+    /* Linkedsemi FAN_PWM: 16 channels, one shared interrupt (PLIC 129) */
+    linkedsemi_pwm_create(linkedsemi_c_memmap[LINKEDSEMI_C_PWM].base,
+                          irqs[LINKEDSEMI_C_PWM_IRQ]);
 
     /* Linkedsemi WDT: WDT0 (cpu0_sys) and WDT7 (monitors the C908 core) */
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_wdts); i++) {

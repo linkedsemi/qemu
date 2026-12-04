@@ -165,3 +165,6 @@ system_ss.add(when: 'CONFIG_XIAOHUI_PCU', if_true: files('xiaohui_pcu.c'))
 system_ss.add(when: 'CONFIG_CSKY_MEMLOG', if_true: files('csky_memlog.c'))
 system_ss.add(when: 'CONFIG_CSKY_FFT', if_true: files('csky_fft.c'))
 system_ss.add(when: 'CONFIG_CSKY_MCA', if_true: files('csky_mca.c'))
+
+# Linkedsemi devices
+system_ss.add(when: 'CONFIG_LINKEDSEMI_PWM', if_true: files('linkedsemi_fanpwm.c'))

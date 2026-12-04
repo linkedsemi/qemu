@@ -259,6 +259,7 @@ qtests_riscv64 = \
                                                               'linkedsemi-i2c-test',
                                                               'linkedsemi-sdhci-test',
                                                               'linkedsemi-rtc-test',
+                                                              'linkedsemi-pwm-test',
                                                               'linkedsemi-usb-test',
                                                               'linkedsemi-wdt-test'] : [])
 

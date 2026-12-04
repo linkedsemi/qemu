@@ -1107,7 +1107,11 @@ static void xiaohui_class_init(ObjectClass *oc, void *data)
     mc->default_ram_id = "riscv.xiaohui.dram";
     mc->init = xiaohui_init;
     mc->max_cpus = 16; /* hardcoded limit in BBL */
+#if defined(TARGET_RISCV32)
+    mc->default_cpu_type = RISCV_CPU_TYPE_NAME("c907fdvm-rv32");
+#else
     mc->default_cpu_type = RISCV_CPU_TYPE_NAME("c907fdvm");
+#endif
     mc->default_ram_size = 4 * GiB;
 
     object_class_property_add_bool(oc, "linux", xiaohui_get_linux,

@@ -1046,7 +1046,7 @@ static void linkedsemi_c_init(MachineState *machine)
 
     /* Linkedsemi I2C controller */
     linkedsemi_i2c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I2C0].base,
-                          irqs[LINKEDSEMI_C_I2C0_IRQ], NULL);
+                          irqs[LINKEDSEMI_C_I2C0_IRQ], NULL, 0);
 
     /* Linkedsemi I3C SDR-only controller */
     linkedsemi_i3c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I3C0].base,

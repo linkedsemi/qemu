@@ -114,6 +114,7 @@ bool i3c_scan_bus(I3CBus *bus, uint8_t address, enum I3CEvent event)
 {
     BusChild *child;
     I3CNode *node, *next;
+    bool found = false;
 
     /* Clear out any devices from a previous (re-)START. */
     QLIST_FOREACH_SAFE(node, &bus->current_devs, next, next) {
@@ -121,17 +122,22 @@ bool i3c_scan_bus(I3CBus *bus, uint8_t address, enum I3CEvent event)
         g_free(node);
     }
 
+    /*
+     * Collect every target that matches.  For a regular address this is a
+     * single target, but a broadcast (including the ENTDAA address phase)
+     * must reach all of the targets that are listening.
+     */
     QTAILQ_FOREACH(child, &bus->parent_obj.children, sibling) {
         DeviceState *qdev = child->child;
         I3CTarget *target = I3C_TARGET(qdev);
 
         if (i3c_target_match_and_add(bus, target, address, event)) {
-            return true;
+            found = true;
         }
     }
 
     /* No one on the bus could respond. */
-    return false;
+    return found;
 }
 
 /* Class-level event handling, since we do some CCCs at the class level. */

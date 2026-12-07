@@ -103,9 +103,11 @@ struct LinkedSemiDWMACState {
  *
  * @addr: MMIO base address
  * @irq:  controller interrupt line; may be NULL when the line is unused
+ * @alias: optional -nic model alias used to match a network backend
  *
  * Returns: pointer to the created DeviceState
  */
-DeviceState *linkedsemi_dwmac_create(hwaddr addr, qemu_irq irq);
+DeviceState *linkedsemi_dwmac_create(hwaddr addr, qemu_irq irq,
+                                     const char *alias);
 
 #endif /* HW_NET_LINKEDSEMI_DWMAC_H */

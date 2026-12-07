@@ -60,7 +60,7 @@
 #define LINKEDSEMI_C_UART12_IRQ 71
 #define LINKEDSEMI_C_I2C0_IRQ 45
 #define LINKEDSEMI_C_I3C0_IRQ 37
-#define LINKEDSEMI_C_SDHCI_IRQ 60
+#define LINKEDSEMI_C_EMMC_IRQ 60
 #define LINKEDSEMI_C_RTC_IRQ 116
 #define LINKEDSEMI_C_WDT0_IRQ 2
 #define LINKEDSEMI_C_WDT7_IRQ 111
@@ -87,7 +87,7 @@
  * eMMC wiring of the board DTS.  64-bit v4/DMA, UHS-II and ADMA3 are left
  * out because the model does not implement them.
  */
-#define LINKEDSEMI_C_SDHCI_CAPAB (0x057834b4ULL | (1ULL << 18))
+#define LINKEDSEMI_C_EMMC_CAPAB (0x057834b4ULL | (1ULL << 18))
 
 enum {
     /* Sources 1..240, matching riscv,ndev = <240> in the board DTS */
@@ -149,7 +149,7 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_AXI2SRAM]     = { 0x00B0000000,    128 * MiB },
     [LINKEDSEMI_C_I2C0]         = { 0x0096002000,    4 * KiB },
     [LINKEDSEMI_C_I3C0]          = { 0x0001304000,    4 * KiB },
-    [LINKEDSEMI_C_SDHCI]        = { 0x0092000000,    16 * KiB },
+    [LINKEDSEMI_C_EMMC]        = { 0x0092000000,    16 * KiB },
     [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
     [LINKEDSEMI_C_WDT0]         = { 0x0001301000,    4 * KiB },
     [LINKEDSEMI_C_WDT7]         = { 0x006050F000,    4 * KiB },
@@ -654,7 +654,7 @@ static void create_fdt_usb(void *fdt, const struct MemMapEntry *mmap,
 }
 
 
-static void create_fdt_sdhci(void *fdt, const struct MemMapEntry *mmap,
+static void create_fdt_emmc(void *fdt, const struct MemMapEntry *mmap,
                              uint32_t plic_phandle, uint32_t clk_phandle)
 {
     /*
@@ -667,7 +667,7 @@ static void create_fdt_sdhci(void *fdt, const struct MemMapEntry *mmap,
         "snps,dwcmshc-sdhci", "thead,th1520-dwcmshc"
     };
     char *nodename = g_strdup_printf("/soc/mmc@%lx",
-                                     (long)mmap[LINKEDSEMI_C_SDHCI].base);
+                                     (long)mmap[LINKEDSEMI_C_EMMC].base);
 
     /* Synopsys DWC_mshc, driven by sdhci-of-dwcmshc (snps,dwcmshc-sdhci) */
     qemu_fdt_add_subnode(fdt, nodename);
@@ -675,13 +675,13 @@ static void create_fdt_sdhci(void *fdt, const struct MemMapEntry *mmap,
                                   (char **)&sdhci_compat,
                                   ARRAY_SIZE(sdhci_compat));
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
-                           HI_CELL(mmap[LINKEDSEMI_C_SDHCI].base),
-                           LOW_CELL(mmap[LINKEDSEMI_C_SDHCI].base),
-                           HI_CELL(mmap[LINKEDSEMI_C_SDHCI].size),
-                           LOW_CELL(mmap[LINKEDSEMI_C_SDHCI].size));
+                           HI_CELL(mmap[LINKEDSEMI_C_EMMC].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_EMMC].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_EMMC].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_EMMC].size));
     qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
     qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
-                           LINKEDSEMI_C_SDHCI_IRQ, 4);
+                           LINKEDSEMI_C_EMMC_IRQ, 4);
     qemu_fdt_setprop_cell(fdt, nodename, "clocks", clk_phandle);
     qemu_fdt_setprop_string(fdt, nodename, "clock-names", "core");
     /* eMMC on the board: 8-bit data lines, soldered (non-removable) */
@@ -810,7 +810,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
         create_fdt_wdt(fdt, mmap, linkedsemi_c_wdts[i].memmap_idx,
                        linkedsemi_c_wdts[i].irq, plic_phandle);
     }
-    create_fdt_sdhci(fdt, mmap, plic_phandle, core_clk_phandle);
+    create_fdt_emmc(fdt, mmap, plic_phandle, core_clk_phandle);
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_usbs); i++) {
         create_fdt_usb(fdt, mmap, linkedsemi_c_usbs[i].memmap_idx,
                        linkedsemi_c_usbs[i].irq, plic_phandle);
@@ -867,6 +867,69 @@ static void linkedsemi_c_usb_create(hwaddr base, hwaddr size, qemu_irq irq,
      */
     create_unimplemented_device(fence_name, base + XHCI_LEN_REGS,
                                 size - XHCI_LEN_REGS);
+}
+
+/*
+ * Create the Synopsys DWC_mshc SDHCI controller and attach the board's
+ * soldered eMMC to its SD bus.
+ *
+ * Only the standard SDHCI register window (0x100 bytes) is modelled.  Map
+ * the rest of the DWC_mshc register space (PHY at 0x300, vendor registers at
+ * 0x500) as an unimplemented device so drivers that program the PHY get
+ * read-as-zero/write-ignored accesses instead of an unmapped access fault.
+ *
+ * The card is backed by '-drive if=sd,file=...' when a raw image is provided.
+ * When boot_partition_size is non-zero, the image holds two boot partitions
+ * followed by the user area: [boot0][boot1][user].  Each boot partition is
+ * boot_partition_size bytes; the card reports the remaining user area as its
+ * capacity.
+ */
+static void linkedsemi_c_emmc_create(hwaddr base, hwaddr size, qemu_irq irq,
+                                     uint64_t boot_partition_size)
+{
+    DeviceState *sdhci = qdev_new(TYPE_SYSBUS_SDHCI);
+    DriveInfo *sd_dinfo;
+
+    qdev_prop_set_uint8(sdhci, "sd-spec-version", 3);
+    qdev_prop_set_uint64(sdhci, "capareg", LINKEDSEMI_C_EMMC_CAPAB);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(sdhci), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(sdhci), 0, base);
+    sysbus_connect_irq(SYS_BUS_DEVICE(sdhci), 0, irq);
+
+    create_unimplemented_device("linkedsemi_c.sdhci-vendor", base + 0x100,
+                                size - 0x100);
+
+    sd_dinfo = drive_get(IF_SD, 0, 0);
+    if (!sd_dinfo) {
+        return;
+    }
+
+    BlockBackend *blk = blk_by_legacy_dinfo(sd_dinfo);
+    DeviceState *card = qdev_new(TYPE_EMMC);
+
+    if (boot_partition_size) {
+        int64_t image_size = blk_getlength(blk);
+
+        /* EXT_CSD_BOOT_MULT counts 128 KiB units in a single byte */
+        if (boot_partition_size % (128 * KiB) ||
+            boot_partition_size > 255 * 128 * KiB) {
+            error_report("emmc-boot-partition-size must be a multiple of "
+                         "128 KiB and at most 255 * 128 KiB");
+            exit(1);
+        }
+        if (image_size <= 0 ||
+            (uint64_t)image_size <= 2 * boot_partition_size) {
+            error_report("eMMC image must be larger than the two "
+                         "emmc-boot-partition-size areas");
+            exit(1);
+        }
+        qdev_prop_set_uint64(card, "boot-partition-size",
+                             boot_partition_size);
+    }
+
+    qdev_prop_set_drive_err(card, "drive", blk, &error_fatal);
+    qdev_realize_and_unref(card, qdev_get_child_bus(sdhci, "sd-bus"),
+                           &error_fatal);
 }
 
 static void linkedsemi_c_init(MachineState *machine)
@@ -1074,65 +1137,11 @@ static void linkedsemi_c_init(MachineState *machine)
                                 linkedsemi_c_usbs[i].u3_ports);
     }
 
-    /* SDHCI (Synopsys DWC_mshc), v3-compatible register set */
-    DeviceState *sdhci = qdev_new(TYPE_SYSBUS_SDHCI);
-    qdev_prop_set_uint8(sdhci, "sd-spec-version", 3);
-    qdev_prop_set_uint64(sdhci, "capareg", LINKEDSEMI_C_SDHCI_CAPAB);
-    sysbus_realize_and_unref(SYS_BUS_DEVICE(sdhci), &error_fatal);
-    sysbus_mmio_map(SYS_BUS_DEVICE(sdhci), 0,
-                    linkedsemi_c_memmap[LINKEDSEMI_C_SDHCI].base);
-    sysbus_connect_irq(SYS_BUS_DEVICE(sdhci), 0,
-                       irqs[LINKEDSEMI_C_SDHCI_IRQ]);
-
-    /*
-     * Only the standard SDHCI register window (0x100 bytes) is modelled.
-     * Map the rest of the DWC_mshc register space (PHY at 0x300, vendor
-     * registers at 0x500) as an unimplemented device so drivers that
-     * program the PHY get read-as-zero/write-ignored accesses instead of
-     * an unmapped access fault.
-     */
-    create_unimplemented_device("linkedsemi_c.sdhci-vendor",
-                                linkedsemi_c_memmap[LINKEDSEMI_C_SDHCI].base
-                                + 0x100,
-                                linkedsemi_c_memmap[LINKEDSEMI_C_SDHCI].size
-                                - 0x100);
-
-    /*
-     * The board has a soldered eMMC wired to this controller.  Back it
-     * with -drive if=sd,file=... when a raw image is provided.
-     *
-     * When emmc-boot-partition-size is set, the image holds two boot
-     * partitions followed by the user area: [boot0][boot1][user].  Each
-     * boot partition is emmc-boot-partition-size bytes; the card reports
-     * the remaining user area as its capacity.
-     */
-    DriveInfo *sd_dinfo = drive_get(IF_SD, 0, 0);
-    if (sd_dinfo) {
-        BlockBackend *blk = blk_by_legacy_dinfo(sd_dinfo);
-        uint64_t boot_size = s->emmc_boot_partition_size;
-        DeviceState *card = qdev_new(TYPE_EMMC);
-
-        if (boot_size) {
-            int64_t image_size = blk_getlength(blk);
-
-            /* EXT_CSD_BOOT_MULT counts 128 KiB units in a single byte */
-            if (boot_size % (128 * KiB) || boot_size > 255 * 128 * KiB) {
-                error_report("emmc-boot-partition-size must be a multiple of "
-                             "128 KiB and at most 255 * 128 KiB");
-                exit(1);
-            }
-            if (image_size <= 0 || (uint64_t)image_size <= 2 * boot_size) {
-                error_report("eMMC image must be larger than the two "
-                             "emmc-boot-partition-size areas");
-                exit(1);
-            }
-            qdev_prop_set_uint64(card, "boot-partition-size", boot_size);
-        }
-
-        qdev_prop_set_drive_err(card, "drive", blk, &error_fatal);
-        qdev_realize_and_unref(card, qdev_get_child_bus(sdhci, "sd-bus"),
-                               &error_fatal);
-    }
+    /* eMMC: Synopsys DWC_mshc SDHCI controller with soldered card */
+    linkedsemi_c_emmc_create(linkedsemi_c_memmap[LINKEDSEMI_C_EMMC].base,
+                             linkedsemi_c_memmap[LINKEDSEMI_C_EMMC].size,
+                             irqs[LINKEDSEMI_C_EMMC_IRQ],
+                             s->emmc_boot_partition_size);
 
     /* load/create device tree */
     if (machine->dtb) {

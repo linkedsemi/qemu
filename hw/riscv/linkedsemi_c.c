@@ -53,7 +53,8 @@
 #define HI_CELL(cell)  ((uint64_t)cell >> 32)
 #define LOW_CELL(cell) ((uint64_t)cell & UINT32_MAX)
 
-#define LINKEDSEMI_C_GMAC_IRQ 101
+#define LINKEDSEMI_C_RGMII0_IRQ 101
+#define LINKEDSEMI_C_SGMII0_IRQ 13
 #define LINKEDSEMI_C_FWSPI_IRQ 44
 #define LINKEDSEMI_C_AHB_DMA_IRQ 47
 #define LINKEDSEMI_C_AXI_DMA_IRQ 50
@@ -110,13 +111,29 @@ enum {
 #define LS_ZSB_ADDR       (LS_KERNEL_ADDR - 0x00008000UL)
 #define LS_FLAG_ADDR      (LS_KERNEL_ADDR - 0x100UL)
 
+/*
+ * The RGMII0 and SGMII0 controllers are instances of the same DWMAC IP; only
+ * their address window, IRQ and PHY mode differ.
+ */
+typedef struct LinkedsemiCGmac {
+    int memmap_idx;
+    int irq;
+    const char *phy_mode;
+    const char *alias;
+} LinkedsemiCGmac;
+
+static const LinkedsemiCGmac linkedsemi_c_gmacs[] = {
+    { LINKEDSEMI_C_RGMII0, LINKEDSEMI_C_RGMII0_IRQ, "rgmii", "rgmii0" },
+    { LINKEDSEMI_C_SGMII0, LINKEDSEMI_C_SGMII0_IRQ, "sgmii", "sgmii0" },
+};
+
 typedef struct RISCVLinkedsemiCState {
     /*< private >*/
     MachineState parent;
 
     /*< public >*/
     RISCVHartArrayState soc;
-    DeviceState *gmac;
+    DeviceState *gmacs[ARRAY_SIZE(linkedsemi_c_gmacs)];
     int fdt_size;
     /* Size of each eMMC boot partition, 0 when they are not emulated */
     uint64_t emmc_boot_partition_size;
@@ -143,7 +160,8 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     */
     /* Using the simulation2 for exit qemu */
     [LINKEDSEMI_C_TEST]         = { 0x004c000000,    4 * KiB },
-    [LINKEDSEMI_C_GMAC]         = { 0x0095000000,    16 * KiB },
+    [LINKEDSEMI_C_RGMII0]       = { 0x0095000000,    16 * KiB },
+    [LINKEDSEMI_C_SGMII0]       = { 0x0065000000,    64 * KiB },
     [LINKEDSEMI_C_ROM]          = { 0x0000400000,    1 * MiB },
     [LINKEDSEMI_C_SRAM2]        = { 0x0000600000,    1 * MiB },
     [LINKEDSEMI_C_AXI2SRAM]     = { 0x00B0000000,    128 * MiB },
@@ -208,6 +226,8 @@ static void create_fdt_root(void *fdt)
     qemu_fdt_setprop_cell(fdt, "/", "#size-cells", 0x2);
     qemu_fdt_setprop_cell(fdt, "/", "#address-cells", 0x2);
     qemu_fdt_setprop_string(fdt, "/", "compatible", "linkedsemi,linkedsemi_c");
+
+    qemu_fdt_add_subnode(fdt, "/aliases");
 
     qemu_fdt_add_subnode(fdt, "/soc");
     qemu_fdt_setprop(fdt, "/soc", "ranges", NULL, 0);
@@ -406,8 +426,9 @@ static void create_fdt_chosen(void *fdt, const char *stdout_path,
 }
 
 /*
- * Fixed clock feeding the FWSPI controller and the GMAC CSR/PTP clock.
- * It is created before its consumers so they can reference its phandle.
+ * Fixed clock feeding the FWSPI controller and the RGMII0/SGMII0 CSR/PTP
+ * clocks.  It is created before its consumers so they can reference its
+ * phandle.
  * Like the board DTS (lsbmc_evk.dts), keep it at the root: a clock has
  * no reg, so placing it under the /soc simple-bus would be invalid.
  */
@@ -425,8 +446,8 @@ static uint32_t create_fdt_fixed_clock(void *fdt, uint32_t *phandle)
     return clk_phandle;
 }
 
-static void create_fdt_gmac(void *fdt, RISCVLinkedsemiCState *s,
-                            const struct MemMapEntry *mmap,
+static void create_fdt_gmac(void *fdt, const struct MemMapEntry *mmap,
+                            const LinkedsemiCGmac *gmac, DeviceState *dev,
                             uint32_t plic_phandle, uint32_t clk_phandle)
 {
     /*
@@ -440,7 +461,7 @@ static void create_fdt_gmac(void *fdt, RISCVLinkedsemiCState *s,
         "snps,dwmac", "snps,dwmac-5.20"
     };
     char *nodename = g_strdup_printf("/soc/ethernet@%lx",
-                                     (long)mmap[LINKEDSEMI_C_GMAC].base);
+                                     (long)mmap[gmac->memmap_idx].base);
     char *fixed_link;
 
     qemu_fdt_add_subnode(fdt, nodename);
@@ -448,15 +469,14 @@ static void create_fdt_gmac(void *fdt, RISCVLinkedsemiCState *s,
                                   (char **)&gmac_compat,
                                   ARRAY_SIZE(gmac_compat));
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
-                           HI_CELL(mmap[LINKEDSEMI_C_GMAC].base),
-                           LOW_CELL(mmap[LINKEDSEMI_C_GMAC].base),
-                           HI_CELL(mmap[LINKEDSEMI_C_GMAC].size),
-                           LOW_CELL(mmap[LINKEDSEMI_C_GMAC].size));
+                           HI_CELL(mmap[gmac->memmap_idx].base),
+                           LOW_CELL(mmap[gmac->memmap_idx].base),
+                           HI_CELL(mmap[gmac->memmap_idx].size),
+                           LOW_CELL(mmap[gmac->memmap_idx].size));
     qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
-    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
-                           LINKEDSEMI_C_GMAC_IRQ, 4);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", gmac->irq, 4);
     qemu_fdt_setprop_string(fdt, nodename, "interrupt-names", "macirq");
-    qemu_fdt_setprop_string(fdt, nodename, "phy-mode", "rgmii");
+    qemu_fdt_setprop_string(fdt, nodename, "phy-mode", gmac->phy_mode);
     qemu_fdt_setprop_cell(fdt, nodename, "rx-fifo-depth", 2048);
     qemu_fdt_setprop_cell(fdt, nodename, "tx-fifo-depth", 2048);
     /*
@@ -471,10 +491,9 @@ static void create_fdt_gmac(void *fdt, RISCVLinkedsemiCState *s,
     qemu_fdt_setprop_cell(fdt, nodename, "clocks", clk_phandle);
     qemu_fdt_setprop_string(fdt, nodename, "clock-names", "stmmaceth");
     qemu_fdt_setprop(fdt, nodename, "local-mac-address",
-                     LINKEDSEMI_DWMAC(s->gmac)->conf.macaddr.a,
-                     sizeof(LINKEDSEMI_DWMAC(s->gmac)->conf.macaddr.a));
-    qemu_fdt_add_subnode(fdt, "/aliases");
-    qemu_fdt_setprop_string(fdt, "/aliases", "ethernet0", nodename);
+                     LINKEDSEMI_DWMAC(dev)->conf.macaddr.a,
+                     sizeof(LINKEDSEMI_DWMAC(dev)->conf.macaddr.a));
+    qemu_fdt_setprop_string(fdt, "/aliases", gmac->alias, nodename);
 
     /*
      * Fixed link: the emulated MAC always reports 1 Gbit/s full duplex.
@@ -798,7 +817,10 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     create_fdt_chosen(fdt, stdout_path, cmdline);
 
     core_clk_phandle = create_fdt_fixed_clock(fdt, &phandle);
-    create_fdt_gmac(fdt, s, mmap, plic_phandle, core_clk_phandle);
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_gmacs); i++) {
+        create_fdt_gmac(fdt, mmap, &linkedsemi_c_gmacs[i], s->gmacs[i],
+                        plic_phandle, core_clk_phandle);
+    }
     ahb_dma_phandle = create_fdt_ahb_dma(fdt, mmap, plic_phandle, &phandle);
     create_fdt_fwspi(fdt, mmap, plic_phandle, core_clk_phandle,
                      ahb_dma_phandle);
@@ -1102,10 +1124,14 @@ static void linkedsemi_c_init(MachineState *machine)
 
     sifive_test_create(linkedsemi_c_memmap[LINKEDSEMI_C_TEST].base);
 
-    /* Create the GMAC */
-    s->gmac = linkedsemi_dwmac_create(
-        linkedsemi_c_memmap[LINKEDSEMI_C_GMAC].base,
-        irqs[LINKEDSEMI_C_GMAC_IRQ]);
+    /* Create the RGMII0 and SGMII0 controllers (same DWMAC IP) */
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_gmacs); i++) {
+        const LinkedsemiCGmac *gmac = &linkedsemi_c_gmacs[i];
+
+        s->gmacs[i] = linkedsemi_dwmac_create(
+            linkedsemi_c_memmap[gmac->memmap_idx].base,
+            irqs[gmac->irq], gmac->alias);
+    }
 
     /* Linkedsemi I2C controller */
     linkedsemi_i2c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I2C0].base,

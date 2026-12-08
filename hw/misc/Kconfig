@@ -239,3 +239,6 @@ config CSKY_MCA
 
 config LINKEDSEMI_PWM
     bool
+
+config LINKEDSEMI_TACH
+    bool

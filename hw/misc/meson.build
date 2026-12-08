@@ -168,3 +168,4 @@ system_ss.add(when: 'CONFIG_CSKY_MCA', if_true: files('csky_mca.c'))
 
 # Linkedsemi devices
 system_ss.add(when: 'CONFIG_LINKEDSEMI_PWM', if_true: files('linkedsemi_fanpwm.c'))
+system_ss.add(when: 'CONFIG_LINKEDSEMI_TACH', if_true: files('linkedsemi_fantach.c'))

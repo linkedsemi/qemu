@@ -163,7 +163,7 @@ static uint64_t linkedsemi_pwm_read(void *opaque, hwaddr offset, unsigned size)
         return 0;
     }
 
-     /* 1. global registers */
+    /* 1. global registers */
     switch (offset) {
     case LINKEDSEMI_R_PWM_EN:
         return s->en;

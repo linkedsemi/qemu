@@ -353,3 +353,7 @@ iopmp_write(uint64_t addr, uint32_t val) "addr 0x%"PRIx64" val 0x%x"
 # linkedsemi_fanpwm.c
 linkedsemi_pwm_read(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
 linkedsemi_pwm_write(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
+
+# linkedsemi_fantach.c
+linkedsemi_tach_read(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
+linkedsemi_tach_write(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32

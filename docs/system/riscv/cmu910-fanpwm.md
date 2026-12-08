@@ -5,7 +5,8 @@
 > **状态**：**已实现**（`hw/misc/linkedsemi_fanpwm.c`，qdev 类型 `linkedsemi-pwm`）。
 > 窗口 `0x4212_0000`（4 KiB）/ PLIC **129**（`cpu_pwm_intr`），FDT 节点
 > `pwm@42120000`（`compatible = "linkedsemi,ls-pwm"`）。
-> 同章的 **FAN_TACH**（手册里叫 `cap`，`0x4212_1000` / PLIC **130**）**尚未实现**。
+> 同章的 **FAN_TACH**（手册里叫 `cap`，`0x4212_1000` / PLIC **130**）已实现，
+> 见 [FAN_TACH 设备文档](cmu910-fantach.md)。
 
 ### 手册特性（UM §1.3.31、§3.32，p.3987–4008）
 
@@ -22,7 +23,7 @@
 > **注意手册的模块名**：章标题是 `FAN_PWM`，但寄存器/中断信号名是 `pwm*`
 > （`cpu_pwm_intr`），相邻的测速模块章标题是 `FAN_TACH`、寄存器前缀却是 `cap`。
 > 本仓库的 qdev 类型因此叫 `linkedsemi-pwm`，文件名保留 `linkedsemi_fanpwm.c`
-> 以便与将来的 `linkedsemi_fantach.c` 成对。
+> 以便与 `linkedsemi_fantach.c` 成对。
 
 ### 地址与中断
 

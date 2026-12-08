@@ -300,6 +300,7 @@ struct LinkedSemiI2CState {
     uint32_t clock_frequency;
     bool timing_mode;
     bool target_mode;
+    uint8_t device_id;
 };
 
 /*
@@ -308,9 +309,11 @@ struct LinkedSemiI2CState {
  * @addr: MMIO base address
  * @irq:  controller interrupt line; may be NULL when the line is unused
  * @bus:  I2C bus to attach to, or NULL to let the controller create one
+ * @device_id: instance id used to name the bus when @bus is NULL
  *
  * Returns: pointer to the created DeviceState
  */
-DeviceState *linkedsemi_i2c_create(hwaddr addr, qemu_irq irq, I2CBus *bus);
+DeviceState *linkedsemi_i2c_create(hwaddr addr, qemu_irq irq, I2CBus *bus,
+                                   uint8_t device_id);
 
 #endif /* HW_I2C_LINKEDSEMI_I2C_H */

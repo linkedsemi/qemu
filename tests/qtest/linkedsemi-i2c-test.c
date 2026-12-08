@@ -137,7 +137,8 @@ static const uint8_t edid_head[] = {
 static QTestState *i2c_qtest_init(void)
 {
     return qtest_init("-M linkedsemi_c -m 256M -display none -serial none "
-                      "-device i2c-ddc,address=0x50,bus=/linkedsemi-i2c/i2c");
+                      "-device i2c-ddc,address=0x50,"
+                      "bus=/linkedsemi-i2c/i2c.0");
 }
 
 /*

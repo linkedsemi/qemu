@@ -1016,12 +1016,13 @@ DEFINE_TYPES(linkedsemi_dwmac_types)
  *
  * Returns: pointer to the created DeviceState
  */
-DeviceState *linkedsemi_dwmac_create(hwaddr addr, qemu_irq irq)
+DeviceState *linkedsemi_dwmac_create(hwaddr addr, qemu_irq irq,
+                                     const char *alias)
 {
     DeviceState *dev = qdev_new(TYPE_LINKEDSEMI_DWMAC);
     SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
 
-    qemu_configure_nic_device(dev, true, NULL);
+    qemu_configure_nic_device(dev, true, alias);
     sysbus_realize_and_unref(sbd, &error_fatal);
     sysbus_mmio_map(sbd, 0, addr);
     if (irq) {

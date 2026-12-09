@@ -394,6 +394,31 @@ static void test_fdt(void)
         fdt_check_string(fdt, "/aliases", alias, i3cs[i].path);
     }
 
+    /* DWC SSI controllers: fwqspi with the boot flash, spi0..spi2 */
+    static const struct {
+        const char *path;
+        const char *compatible;
+        uint32_t irq;
+        uint32_t num_cs;
+    } spis[] = {
+        { "/soc/spi@61000000", "linkedsemi,dwc-ssi-1.01a", 44, 3 },
+        { "/soc/spi@62000000", "linkedsemi,dw-apb-ssi",     5, 3 },
+        { "/soc/spi@63000000", "linkedsemi,dw-apb-ssi",     4, 3 },
+        { "/soc/spi@64000000", "linkedsemi,dw-apb-ssi",     3, 2 },
+    };
+    for (int i = 0; i < ARRAY_SIZE(spis); i++) {
+        fdt_check_string_array_first(fdt, spis[i].path, "compatible",
+                                     spis[i].compatible);
+        fdt_check_cells(fdt, spis[i].path, "interrupts",
+                        (uint32_t[]){ spis[i].irq, 4 }, 2);
+        fdt_check_cells(fdt, spis[i].path, "num-cs",
+                        (uint32_t[]){ spis[i].num_cs }, 1);
+    }
+    fdt_check_string(fdt, "/soc/spi@61000000/flash@0",
+                     "compatible", "jedec,spi-nor");
+    fdt_check_string(fdt, "/soc/spi@62000000/spidev@0",
+                     "compatible", "rohm,dh2228fv");
+
     g_free(fdt);
     qtest_quit(qts);
 }
@@ -497,6 +522,27 @@ static void test_i3c_windows(void)
 }
 
 /*
+ * Every DWC SSI controller from ls2010-common.dtsi must be mapped.  The
+ * version register (0x5c) reads a fixed non-zero value on every instance,
+ * while an unmapped window reads as zero.
+ */
+static void test_spi_windows(void)
+{
+    static const uint64_t bases[] = {
+        0x61000000ULL, 0x62000000ULL, 0x63000000ULL, 0x64000000ULL,
+    };
+    enum { R_SSIC_VERSION_ID = 0x5c, DWC_SSI_VERSION = 0x3130332a };
+    QTestState *qts = machine_qtest_init();
+
+    for (int i = 0; i < ARRAY_SIZE(bases); i++) {
+        g_assert_cmphex(qtest_readl(qts, bases[i] + R_SSIC_VERSION_ID), ==,
+                        DWC_SSI_VERSION);
+    }
+
+    qtest_quit(qts);
+}
+
+/*
  * The "simulation2" sifive-test device is how a guest asks QEMU to exit;
  * FINISHER_PASS must request a clean shutdown.
  */
@@ -520,6 +566,7 @@ int main(int argc, char **argv)
     qtest_add_func("/riscv/linkedsemi-machine/uart-irq", test_uart_irq);
     qtest_add_func("/riscv/linkedsemi-machine/i2c-windows", test_i2c_windows);
     qtest_add_func("/riscv/linkedsemi-machine/i3c-windows", test_i3c_windows);
+    qtest_add_func("/riscv/linkedsemi-machine/spi-windows", test_spi_windows);
     qtest_add_func("/riscv/linkedsemi-machine/plic-clint", test_plic_clint);
     qtest_add_func("/riscv/linkedsemi-machine/sifive-test-exit",
                    test_sifive_test_exit);

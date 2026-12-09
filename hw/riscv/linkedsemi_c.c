@@ -56,9 +56,6 @@
 
 #define LINKEDSEMI_C_RGMII0_IRQ 101
 #define LINKEDSEMI_C_SGMII0_IRQ 13
-#define LINKEDSEMI_C_FWSPI_IRQ 44
-/* From the fwqspi node in ls2010-common.dtsi */
-#define LINKEDSEMI_C_FWSPI_NUM_CS 3
 #define LINKEDSEMI_C_AHB_DMA_IRQ 47
 #define LINKEDSEMI_C_AXI_DMA_IRQ 50
 #define LINKEDSEMI_C_UART12_IRQ 71
@@ -128,6 +125,45 @@ typedef struct LinkedsemiCGmac {
 static const LinkedsemiCGmac linkedsemi_c_gmacs[] = {
     { LINKEDSEMI_C_RGMII0, LINKEDSEMI_C_RGMII0_IRQ, "rgmii", "rgmii0" },
     { LINKEDSEMI_C_SGMII0, LINKEDSEMI_C_SGMII0_IRQ, "sgmii", "sgmii0" },
+};
+
+/*
+ * DWC SSI controller instances.
+ *
+ * This table describes the SoC side only: address, IRQ, chip-select count
+ * and the compatible pair (Linux matches the linkedsemi name, U-Boot only
+ * the snps one).  Board devices (the boot flash on fwqspi CS0 and the
+ * spidev placeholders on spi0..spi2) are described separately by
+ * create_fdt_spi_board_clients() and instantiated explicitly below, as
+ * other machines do in their board init code.
+ *
+ * Addresses, IRQs and chip-select counts come from ls2010-common.dtsi.
+ */
+/* Linux matches the linkedsemi name, U-Boot only knows the snps one */
+static const char * const fwspi_compat[] = {
+    "linkedsemi,dwc-ssi-1.01a", "snps,dwc-ssi-1.01a",
+};
+
+static const char * const spi_compat[] = {
+    "linkedsemi,dw-apb-ssi", "snps,dw-apb-ssi",
+};
+
+typedef struct LinkedsemiCSpi {
+    int memmap_idx;
+    int irq;
+    uint32_t num_cs;
+    const char * const *compatible;
+    int num_compatible;
+    /* spi-max-frequency advertised in the FDT, 0 to omit */
+    uint32_t max_freq;
+} LinkedsemiCSpi;
+
+static const LinkedsemiCSpi linkedsemi_c_spis[] = {
+    { LINKEDSEMI_C_FWSPI, 44, 3, fwspi_compat,
+      ARRAY_SIZE(fwspi_compat), 12500000 },
+    { LINKEDSEMI_C_SPI0, 5, 3, spi_compat, ARRAY_SIZE(spi_compat), 0 },
+    { LINKEDSEMI_C_SPI1, 4, 3, spi_compat, ARRAY_SIZE(spi_compat), 0 },
+    { LINKEDSEMI_C_SPI2, 3, 2, spi_compat, ARRAY_SIZE(spi_compat), 0 },
 };
 
 /*
@@ -212,6 +248,9 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_CLINT]        = { 0x4004000000,    64 * KiB },
     [LINKEDSEMI_C_UART12]       = { 0x009600e000,    4 * KiB },
     [LINKEDSEMI_C_FWSPI]        = { 0x0061000000,    64 * KiB },
+    [LINKEDSEMI_C_SPI0]         = { 0x0062000000,    64 * KiB },
+    [LINKEDSEMI_C_SPI1]         = { 0x0063000000,    64 * KiB },
+    [LINKEDSEMI_C_SPI2]         = { 0x0064000000,    64 * KiB },
     [LINKEDSEMI_C_AHB_DMA]      = { 0x0001200000,    16 * KiB },
     [LINKEDSEMI_C_AXI_DMA]      = { 0x0065100000,    16 * KiB },
     /*
@@ -601,54 +640,92 @@ static void create_fdt_gmac(void *fdt, const struct MemMapEntry *mmap,
     g_free(nodename);
 }
 
-static void create_fdt_fwspi(void *fdt, const struct MemMapEntry *mmap,
-                             uint32_t plic_phandle, uint32_t clk_phandle,
-                             uint32_t ahb_dma_phandle)
+static void create_fdt_spi(void *fdt, const struct MemMapEntry *mmap,
+                           const LinkedsemiCSpi *spi, int id,
+                           uint32_t plic_phandle, uint32_t clk_phandle)
 {
-    char *nodename = g_strdup_printf("/soc/spi@%lx",
-                                     (long)mmap[LINKEDSEMI_C_FWSPI].base);
-    /* Linux matches the linkedsemi name, U-Boot only the snps one */
-    char *compatible[] = { (char *)"linkedsemi,dwc-ssi-1.01a",
-                           (char *)"snps,dwc-ssi-1.01a" };
-    char *flash;
+    const struct MemMapEntry *mm = &mmap[spi->memmap_idx];
+    g_autofree char *nodename = g_strdup_printf("/soc/spi@%lx", (long)mm->base);
+    g_autofree char *alias = g_strdup_printf("spi%d", id);
 
     qemu_fdt_add_subnode(fdt, nodename);
-    qemu_fdt_setprop_string_array(fdt, nodename, "compatible", compatible,
-                                  ARRAY_SIZE(compatible));
+    /* Without aliases U-Boot numbers the buses in reverse DT order */
+    qemu_fdt_setprop_string(fdt, "/aliases", alias, nodename);
+    qemu_fdt_setprop_string_array(fdt, nodename, "compatible",
+                                  (char **)spi->compatible,
+                                  spi->num_compatible);
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
-                           HI_CELL(mmap[LINKEDSEMI_C_FWSPI].base),
-                           LOW_CELL(mmap[LINKEDSEMI_C_FWSPI].base),
-                           HI_CELL(mmap[LINKEDSEMI_C_FWSPI].size),
-                           LOW_CELL(mmap[LINKEDSEMI_C_FWSPI].size));
+                           HI_CELL(mm->base), LOW_CELL(mm->base),
+                           HI_CELL(mm->size), LOW_CELL(mm->size));
     qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
-    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
-                           LINKEDSEMI_C_FWSPI_IRQ, 4);
-    qemu_fdt_setprop_cell(fdt, nodename, "num-cs",
-                          LINKEDSEMI_C_FWSPI_NUM_CS);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", spi->irq, 4);
+    qemu_fdt_setprop_cell(fdt, nodename, "num-cs", spi->num_cs);
     qemu_fdt_setprop_cell(fdt, nodename, "reg-io-width", 4);
-    /* U-Boot's dw_spi reads the bus clock from this node */
-    qemu_fdt_setprop_cell(fdt, nodename, "spi-max-frequency", 12500000);
+    if (spi->max_freq) {
+        /* U-Boot's dw_spi reads the bus clock from this node */
+        qemu_fdt_setprop_cell(fdt, nodename, "spi-max-frequency",
+                              spi->max_freq);
+    }
     qemu_fdt_setprop_cell(fdt, nodename, "clocks", clk_phandle);
-    /* RX DMA on handshake interface 1, TX DMA on handshake interface 0
-     * (matches the dma_handshake_connect() wiring in the machine init) */
+    qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 1);
+    qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+}
+
+/*
+ * Board-level SPI devices, from ls2010-common.dtsi and
+ * ls2010-flash-layout.dtsi.  They are kept out of the SoC controller
+ * description above, just like the board init code that instantiates the
+ * devices themselves.
+ */
+static void create_fdt_fwspi_clients(void *fdt,
+                                     const struct MemMapEntry *mmap,
+                                     uint32_t ahb_dma_phandle)
+{
+    g_autofree char *nodename = g_strdup_printf("/soc/spi@%lx",
+                                     (long)mmap[LINKEDSEMI_C_FWSPI].base);
+    g_autofree char *flash = g_strdup_printf("%s/flash@0", nodename);
+
+    /*
+     * RX DMA on handshake interface 1, TX DMA on interface 0 (matches the
+     * dma_handshake_connect() wiring in the machine init).
+     */
     qemu_fdt_setprop_cells(fdt, nodename, "dmas",
                            ahb_dma_phandle, 1, 0, 0,
                            ahb_dma_phandle, 0, 0, 0);
     qemu_fdt_setprop(fdt, nodename, "dma-names", "rx\0tx",
                      sizeof("rx\0tx"));
-    qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 1);
-    qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
-    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
 
-    flash = g_strdup_printf("%s/flash@0", nodename);
     qemu_fdt_add_subnode(fdt, flash);
     qemu_fdt_setprop_string(fdt, flash, "compatible", "jedec,spi-nor");
     qemu_fdt_setprop_cell(fdt, flash, "reg", 0);
     qemu_fdt_setprop_cell(fdt, flash, "spi-max-frequency", 50000000);
     qemu_fdt_setprop_cell(fdt, flash, "spi-tx-bus-width", 1);
     qemu_fdt_setprop_cell(fdt, flash, "spi-rx-bus-width", 1);
-    g_free(flash);
-    g_free(nodename);
+}
+
+static void create_fdt_spi_spidev(void *fdt,
+                                  const struct MemMapEntry *mmap,
+                                  int memmap_idx)
+{
+    g_autofree char *nodename = g_strdup_printf("/soc/spi@%lx",
+                                     (long)mmap[memmap_idx].base);
+    g_autofree char *spidev = g_strdup_printf("%s/spidev@0", nodename);
+
+    qemu_fdt_add_subnode(fdt, spidev);
+    qemu_fdt_setprop_string(fdt, spidev, "compatible", "rohm,dh2228fv");
+    qemu_fdt_setprop_cell(fdt, spidev, "reg", 0);
+    qemu_fdt_setprop_cell(fdt, spidev, "spi-max-frequency", 50000000);
+}
+
+static void create_fdt_spi_board_clients(void *fdt,
+                                         const struct MemMapEntry *mmap,
+                                         uint32_t ahb_dma_phandle)
+{
+    create_fdt_fwspi_clients(fdt, mmap, ahb_dma_phandle);
+    create_fdt_spi_spidev(fdt, mmap, LINKEDSEMI_C_SPI0);
+    create_fdt_spi_spidev(fdt, mmap, LINKEDSEMI_C_SPI1);
+    create_fdt_spi_spidev(fdt, mmap, LINKEDSEMI_C_SPI2);
 }
 
 static void create_fdt_i2c(void *fdt, const struct MemMapEntry *mmap,
@@ -998,8 +1075,11 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                         plic_phandle, core_clk_phandle);
     }
     ahb_dma_phandle = create_fdt_ahb_dma(fdt, mmap, plic_phandle, &phandle);
-    create_fdt_fwspi(fdt, mmap, plic_phandle, spi_clk_phandle,
-                     ahb_dma_phandle);
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_spis); i++) {
+        create_fdt_spi(fdt, mmap, &linkedsemi_c_spis[i], i, plic_phandle,
+                       spi_clk_phandle);
+    }
+    create_fdt_spi_board_clients(fdt, mmap, ahb_dma_phandle);
     create_fdt_axi_dma(fdt, mmap, plic_phandle, core_clk_phandle);
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_i2cs); i++) {
         create_fdt_i2c(fdt, mmap, linkedsemi_c_i2cs[i].memmap_idx,
@@ -1245,13 +1325,22 @@ static void linkedsemi_c_init(MachineState *machine)
                     irqs[LINKEDSEMI_C_UART12_IRQ], NULL, serial_hd(0));
 
     /*
-     * FWSPI: Synopsys DWC SSI controller.  The helper creates the device,
-     * maps it, ORs the nine SSI interrupt outputs onto the single PLIC line
-     * and names the bus "spi.<id>".
+     * DWC SSI controllers (fwqspi + spi0..spi2).  The helper creates and
+     * maps each one, ORs the nine SSI interrupt outputs onto the single
+     * PLIC line and names the bus "spi.<id>".
      */
-    DeviceState *fwspi = linkedsemi_dwc_ssi_create(
-        linkedsemi_c_memmap[LINKEDSEMI_C_FWSPI].base,
-        irqs[LINKEDSEMI_C_FWSPI_IRQ], NULL, LINKEDSEMI_C_FWSPI_NUM_CS, 0);
+    DeviceState *fwspi = NULL;
+
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_spis); i++) {
+        DeviceState *spi = linkedsemi_dwc_ssi_create(
+            linkedsemi_c_memmap[linkedsemi_c_spis[i].memmap_idx].base,
+            irqs[linkedsemi_c_spis[i].irq],
+            NULL, linkedsemi_c_spis[i].num_cs, i);
+
+        if (i == 0) {
+            fwspi = spi;
+        }
+    }
 
     /* The boot flash is soldered to fwqspi CS0; content from -drive if=mtd */
     SSIBus *fwspi_bus = (SSIBus *)qdev_get_child_bus(fwspi, "spi.0");

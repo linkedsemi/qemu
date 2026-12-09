@@ -325,15 +325,43 @@ static void test_fdt(void)
     fdt_check_string(fdt, "/aliases", "sgmii0",
                      "/soc/ethernet@65000000");
 
-    /* eMMC and I2C0 */
+    /* eMMC */
     fdt_check_string_array_first(fdt, "/soc/mmc@92000000",
                                  "compatible", "snps,dwcmshc-sdhci");
     fdt_check_cells(fdt, "/soc/mmc@92000000", "interrupts",
                     (uint32_t[]){ 60, 4 }, 2);
-    fdt_check_string(fdt, "/soc/i2c@96002000",
-                     "compatible", "linkedsemi,ls-i2c");
-    fdt_check_cells(fdt, "/soc/i2c@96002000", "interrupts",
-                    (uint32_t[]){ 45, 4 }, 2);
+
+    /* All 16 I2C controllers, as described by ls2010-common.dtsi */
+    static const struct {
+        const char *path;
+        uint32_t irq;
+    } i2cs[] = {
+        { "/soc/i2c@96002000", 83 },
+        { "/soc/i2c@96003000", 82 },
+        { "/soc/i2c@96004000", 81 },
+        { "/soc/i2c@96005000", 80 },
+        { "/soc/i2c@96006000", 79 },
+        { "/soc/i2c@96007000", 78 },
+        { "/soc/i2c@96008000", 77 },
+        { "/soc/i2c@96009000", 76 },
+        { "/soc/i2c@9600a000", 75 },
+        { "/soc/i2c@9600b000", 74 },
+        { "/soc/i2c@9600c000", 73 },
+        { "/soc/i2c@9600d000", 72 },
+        { "/soc/i2c@42008000", 41 },
+        { "/soc/i2c@42009000", 40 },
+        { "/soc/i2c@4200a000", 39 },
+        { "/soc/i2c@4200b000", 38 },
+    };
+    for (int i = 0; i < ARRAY_SIZE(i2cs); i++) {
+        g_autofree char *alias = g_strdup_printf("i2c%d", i);
+
+        fdt_check_string(fdt, i2cs[i].path, "compatible",
+                         "linkedsemi,ls-i2c");
+        fdt_check_cells(fdt, i2cs[i].path, "interrupts",
+                        (uint32_t[]){ i2cs[i].irq, 4 }, 2);
+        fdt_check_string(fdt, "/aliases", alias, i2cs[i].path);
+    }
 
     g_free(fdt);
     qtest_quit(qts);
@@ -390,6 +418,29 @@ static void test_plic_clint(void)
 }
 
 /*
+ * Every I2C controller from ls2010-common.dtsi must be mapped.  CR1.PE is
+ * writable, so write it and read it back: an unmapped window reads as zero.
+ */
+static void test_i2c_windows(void)
+{
+    static const uint64_t bases[] = {
+        0x96002000ULL, 0x96003000ULL, 0x96004000ULL, 0x96005000ULL,
+        0x96006000ULL, 0x96007000ULL, 0x96008000ULL, 0x96009000ULL,
+        0x9600a000ULL, 0x9600b000ULL, 0x9600c000ULL, 0x9600d000ULL,
+        0x42008000ULL, 0x42009000ULL, 0x4200a000ULL, 0x4200b000ULL,
+    };
+    QTestState *qts = machine_qtest_init();
+
+    for (int i = 0; i < ARRAY_SIZE(bases); i++) {
+        qtest_writel(qts, bases[i], 1); /* CR1.PE */
+        g_assert_cmphex(qtest_readl(qts, bases[i]), ==, 1);
+        qtest_writel(qts, bases[i], 0);
+    }
+
+    qtest_quit(qts);
+}
+
+/*
  * The "simulation2" sifive-test device is how a guest asks QEMU to exit;
  * FINISHER_PASS must request a clean shutdown.
  */
@@ -411,6 +462,7 @@ int main(int argc, char **argv)
                    test_reset_vector);
     qtest_add_func("/riscv/linkedsemi-machine/fdt", test_fdt);
     qtest_add_func("/riscv/linkedsemi-machine/uart-irq", test_uart_irq);
+    qtest_add_func("/riscv/linkedsemi-machine/i2c-windows", test_i2c_windows);
     qtest_add_func("/riscv/linkedsemi-machine/plic-clint", test_plic_clint);
     qtest_add_func("/riscv/linkedsemi-machine/sifive-test-exit",
                    test_sifive_test_exit);

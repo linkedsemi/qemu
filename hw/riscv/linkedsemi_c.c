@@ -61,7 +61,6 @@
 #define LINKEDSEMI_C_AHB_DMA_IRQ 47
 #define LINKEDSEMI_C_AXI_DMA_IRQ 50
 #define LINKEDSEMI_C_UART12_IRQ 71
-#define LINKEDSEMI_C_I2C0_IRQ 45
 #define LINKEDSEMI_C_I3C0_IRQ 37
 #define LINKEDSEMI_C_EMMC_IRQ 60
 #define LINKEDSEMI_C_RTC_IRQ 116
@@ -131,6 +130,36 @@ static const LinkedsemiCGmac linkedsemi_c_gmacs[] = {
     { LINKEDSEMI_C_SGMII0, LINKEDSEMI_C_SGMII0_IRQ, "sgmii", "sgmii0" },
 };
 
+/*
+ * I2C controller instances.
+ *
+ * The SoC has sixteen identical Linkedsemi I2C cores.  i2c0..i2c11 live in
+ * the cpu0_sys block at 0x96002000 + 0x1000 * n (PLIC 83 down to 72), while
+ * i2c12..i2c15 live in the periph block at 0x42008000 + 0x1000 * n (PLIC 41
+ * down to 38).  The IRQs and addresses come from ls2010-common.dtsi.
+ */
+static const struct {
+    int memmap_idx;
+    int irq;
+} linkedsemi_c_i2cs[] = {
+    { LINKEDSEMI_C_I2C0,  83 },
+    { LINKEDSEMI_C_I2C1,  82 },
+    { LINKEDSEMI_C_I2C2,  81 },
+    { LINKEDSEMI_C_I2C3,  80 },
+    { LINKEDSEMI_C_I2C4,  79 },
+    { LINKEDSEMI_C_I2C5,  78 },
+    { LINKEDSEMI_C_I2C6,  77 },
+    { LINKEDSEMI_C_I2C7,  76 },
+    { LINKEDSEMI_C_I2C8,  75 },
+    { LINKEDSEMI_C_I2C9,  74 },
+    { LINKEDSEMI_C_I2C10, 73 },
+    { LINKEDSEMI_C_I2C11, 72 },
+    { LINKEDSEMI_C_I2C12, 41 },
+    { LINKEDSEMI_C_I2C13, 40 },
+    { LINKEDSEMI_C_I2C14, 39 },
+    { LINKEDSEMI_C_I2C15, 38 },
+};
+
 typedef struct RISCVLinkedsemiCState {
     /*< private >*/
     MachineState parent;
@@ -170,6 +199,21 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_SRAM2]        = { 0x0000600000,    1 * MiB },
     [LINKEDSEMI_C_AXI2SRAM]     = { 0x00B0000000,    128 * MiB },
     [LINKEDSEMI_C_I2C0]         = { 0x0096002000,    4 * KiB },
+    [LINKEDSEMI_C_I2C1]         = { 0x0096003000,    4 * KiB },
+    [LINKEDSEMI_C_I2C2]         = { 0x0096004000,    4 * KiB },
+    [LINKEDSEMI_C_I2C3]         = { 0x0096005000,    4 * KiB },
+    [LINKEDSEMI_C_I2C4]         = { 0x0096006000,    4 * KiB },
+    [LINKEDSEMI_C_I2C5]         = { 0x0096007000,    4 * KiB },
+    [LINKEDSEMI_C_I2C6]         = { 0x0096008000,    4 * KiB },
+    [LINKEDSEMI_C_I2C7]         = { 0x0096009000,    4 * KiB },
+    [LINKEDSEMI_C_I2C8]         = { 0x009600a000,    4 * KiB },
+    [LINKEDSEMI_C_I2C9]         = { 0x009600b000,    4 * KiB },
+    [LINKEDSEMI_C_I2C10]        = { 0x009600c000,    4 * KiB },
+    [LINKEDSEMI_C_I2C11]        = { 0x009600d000,    4 * KiB },
+    [LINKEDSEMI_C_I2C12]        = { 0x0042008000,    4 * KiB },
+    [LINKEDSEMI_C_I2C13]        = { 0x0042009000,    4 * KiB },
+    [LINKEDSEMI_C_I2C14]        = { 0x004200a000,    4 * KiB },
+    [LINKEDSEMI_C_I2C15]        = { 0x004200b000,    4 * KiB },
     [LINKEDSEMI_C_I3C0]          = { 0x0001304000,    4 * KiB },
     [LINKEDSEMI_C_EMMC]        = { 0x0092000000,    16 * KiB },
     [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
@@ -555,26 +599,27 @@ static void create_fdt_fwspi(void *fdt, const struct MemMapEntry *mmap,
 }
 
 static void create_fdt_i2c(void *fdt, const struct MemMapEntry *mmap,
-                            uint32_t plic_phandle)
+                           int memmap_idx, int irq, int id,
+                           uint32_t plic_phandle)
 {
-    char *nodename = g_strdup_printf("/soc/i2c@%lx",
-                                     (long)mmap[LINKEDSEMI_C_I2C0].base);
+    g_autofree char *nodename = g_strdup_printf("/soc/i2c@%lx",
+                                                (long)mmap[memmap_idx].base);
+    g_autofree char *alias = g_strdup_printf("i2c%d", id);
 
     qemu_fdt_add_subnode(fdt, nodename);
     qemu_fdt_setprop_string(fdt, nodename, "compatible", "linkedsemi,ls-i2c");
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
-                           HI_CELL(mmap[LINKEDSEMI_C_I2C0].base),
-                           LOW_CELL(mmap[LINKEDSEMI_C_I2C0].base),
-                           HI_CELL(mmap[LINKEDSEMI_C_I2C0].size),
-                           LOW_CELL(mmap[LINKEDSEMI_C_I2C0].size));
+                           HI_CELL(mmap[memmap_idx].base),
+                           LOW_CELL(mmap[memmap_idx].base),
+                           HI_CELL(mmap[memmap_idx].size),
+                           LOW_CELL(mmap[memmap_idx].size));
     qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
-    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
-                           LINKEDSEMI_C_I2C0_IRQ, 4);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", irq, 4);
     qemu_fdt_setprop_cell(fdt, nodename, "clock-frequency", 16000000);
     qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 1);
     qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
     qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
-    g_free(nodename);
+    qemu_fdt_setprop_string(fdt, "/aliases", alias, nodename);
 }
 
 
@@ -897,7 +942,10 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     create_fdt_fwspi(fdt, mmap, plic_phandle, core_clk_phandle,
                      ahb_dma_phandle);
     create_fdt_axi_dma(fdt, mmap, plic_phandle, core_clk_phandle);
-    create_fdt_i2c(fdt, mmap, plic_phandle);
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_i2cs); i++) {
+        create_fdt_i2c(fdt, mmap, linkedsemi_c_i2cs[i].memmap_idx,
+                       linkedsemi_c_i2cs[i].irq, i, plic_phandle);
+    }
     create_fdt_i3c(fdt, mmap, plic_phandle);
     create_fdt_rtc(fdt, mmap, plic_phandle);
     create_fdt_pwm(fdt, mmap, plic_phandle);
@@ -1207,9 +1255,22 @@ static void linkedsemi_c_init(MachineState *machine)
             irqs[gmac->irq], gmac->alias);
     }
 
-    /* Linkedsemi I2C controller */
-    linkedsemi_i2c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I2C0].base,
-                          irqs[LINKEDSEMI_C_I2C0_IRQ], NULL, 0);
+    /*
+     * Linkedsemi I2C controllers (16 identical instances).
+     *
+     * The machine only owns the controllers: the buses are exposed as
+     * i2c.0..i2c.15 and board devices are attached by the user, e.g.
+     *
+     *   -device at24c-eeprom,bus=i2c.0,address=0x50,rom-size=32768
+     *
+     * Their device-tree nodes come with the board DTB (-dtb), which also
+     * describes the IPMB/MCTP endpoints; they are not synthesized here.
+     */
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_i2cs); i++) {
+        linkedsemi_i2c_create(
+            linkedsemi_c_memmap[linkedsemi_c_i2cs[i].memmap_idx].base,
+            irqs[linkedsemi_c_i2cs[i].irq], NULL, i);
+    }
 
     /* Linkedsemi I3C SDR-only controller */
     linkedsemi_i3c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I3C0].base,

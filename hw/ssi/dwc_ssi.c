@@ -14,6 +14,7 @@
 #include "hw/registerfields.h"
 #include "hw/qdev-properties.h"
 #include "hw/irq.h"
+#include "hw/or-irq.h"
 #include "hw/ssi/dwc_ssi.h"
 #include "migration/vmstate.h"
 #include "qapi/error.h"
@@ -1126,10 +1127,7 @@ static const VMStateDescription vmstate_dwc_ssi = {
 static void dwc_ssi_init(Object *obj)
 {
     DwcSsiState *s = DWC_SSI(obj);
-    DeviceState *dev = DEVICE(obj);
     SysBusDevice *sbd = SYS_BUS_DEVICE(obj);
-
-    s->spi = ssi_create_bus(dev, "spi");
 
     memory_region_init_io(&s->mmio, obj, &dwc_ssi_ops, s,
                           TYPE_DWC_SSI, DWC_SSI_MMIO_SIZE);
@@ -1157,6 +1155,13 @@ static void dwc_ssi_realize(DeviceState *dev, Error **errp)
         return;
     }
 
+    if (s->spi_bus) {
+        s->spi = s->spi_bus;
+    } else {
+        g_autofree char *name = g_strdup_printf("spi.%u", s->device_id);
+
+        s->spi = ssi_create_bus(dev, name);
+    }
     s->cs_lines = g_new0(qemu_irq, s->cfg.num_cs);
     qdev_init_gpio_out_named(dev, s->cs_lines, "cs", s->cfg.num_cs);
 
@@ -1181,10 +1186,42 @@ static void dwc_ssi_finalize(Object *obj)
     g_free(s->cs_lines);
 }
 
+DeviceState *linkedsemi_dwc_ssi_create(hwaddr addr, qemu_irq irq,
+                                       SSIBus *bus, uint32_t num_cs,
+                                       uint8_t device_id)
+{
+    DeviceState *dev = qdev_new(TYPE_DWC_SSI);
+    SysBusDevice *sbd = SYS_BUS_DEVICE(dev);
+    DeviceState *or_irq;
+    int i;
+
+    qdev_prop_set_uint32(dev, "num-cs", num_cs);
+    qdev_prop_set_uint8(dev, "device-id", device_id);
+    DWC_SSI(dev)->spi_bus = bus;
+    sysbus_realize_and_unref(sbd, &error_fatal);
+    sysbus_mmio_map(sbd, 0, addr);
+
+    if (!irq) {
+        return dev;
+    }
+
+    /* The SoC ORs the nine SSI interrupt outputs onto one PLIC input. */
+    or_irq = qdev_new(TYPE_OR_IRQ);
+    qdev_prop_set_uint16(or_irq, "num-lines", DWC_SSI_IRQ_COUNT);
+    qdev_realize_and_unref(or_irq, NULL, &error_fatal);
+    for (i = 0; i < DWC_SSI_IRQ_COUNT; i++) {
+        sysbus_connect_irq(sbd, i, qdev_get_gpio_in(or_irq, i));
+    }
+    qdev_connect_gpio_out(or_irq, 0, irq);
+
+    return dev;
+}
+
 static Property dwc_ssi_properties[] = {
     DEFINE_PROP_UINT32("num-cs", DwcSsiState, cfg.num_cs, 1),
     DEFINE_PROP_UINT32("fifo-depth", DwcSsiState, cfg.fifo_depth, 256),
     DEFINE_PROP_BOOL("master-mode", DwcSsiState, cfg.master_mode, true),
+    DEFINE_PROP_UINT8("device-id", DwcSsiState, device_id, 0),
     DEFINE_PROP_END_OF_LIST(),
 };
 

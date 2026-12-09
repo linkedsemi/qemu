@@ -91,7 +91,7 @@
 #define TARGET_ADDR         0x32
 
 #define MOCK_TARGET \
-    "-device mock-i3c-target,bus=linkedsemi-i3c.0," \
+    "-device mock-i3c-target,bus=i3c.0," \
     "static-address=0x32,bcr=0x06,dcr=0x63,pid=0xffeeddccbbaa"
 
 static QTestState *i3c_qtest_init(const char *extra)
@@ -364,7 +364,7 @@ static void test_entdaa(void)
 static void test_entdaa_two_targets(void)
 {
     QTestState *qts = i3c_qtest_init(
-        "-device mock-i3c-target,bus=linkedsemi-i3c.0,"
+        "-device mock-i3c-target,bus=i3c.0,"
         "static-address=0x33,bcr=0x06,dcr=0x63,pid=0x112233445566");
     uint32_t sr;
 
@@ -438,7 +438,7 @@ static void test_irq(void)
 static void test_i2c_legacy(void)
 {
     QTestState *qts = i3c_qtest_init(
-        "-device i2c-ddc,bus=linkedsemi-i3c.0-legacy-i2c,address=0x50");
+        "-device i2c-ddc,bus=i3c.0-legacy-i2c,address=0x50");
     uint32_t sr;
 
     enable_master(qts);

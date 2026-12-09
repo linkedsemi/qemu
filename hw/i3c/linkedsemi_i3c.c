@@ -787,11 +787,12 @@ static void ls_reset_hold(Object *obj)
 static void ls_realize(DeviceState *dev, Error **errp)
 {
     LinkedsemiI3CState *s = LINKEDSEMI_I3C(dev);
-    g_autofree char *name = g_strdup_printf(TYPE_LINKEDSEMI_I3C ".%u",
-                                            s->device_id);
+    g_autofree char *mr_name = g_strdup_printf(TYPE_LINKEDSEMI_I3C ".%u",
+                                               s->device_id);
+    g_autofree char *bus_name = g_strdup_printf("i3c.%u", s->device_id);
 
     sysbus_init_irq(SYS_BUS_DEVICE(dev), &s->irq);
-    memory_region_init_io(&s->mr, OBJECT(s), &ls_ops, s, name, 0x1000);
+    memory_region_init_io(&s->mr, OBJECT(s), &ls_ops, s, mr_name, 0x1000);
     sysbus_init_mmio(SYS_BUS_DEVICE(dev), &s->mr);
 
     fifo8_create(&s->tx_fifo, LS_I3C_FIFO_DEPTH);
@@ -801,7 +802,7 @@ static void ls_realize(DeviceState *dev, Error **errp)
     if (s->i3c_bus) {
         s->bus = s->i3c_bus;
     } else {
-        s->bus = linkedsemi_i3c_bus_create(DEVICE(s), name);
+        s->bus = linkedsemi_i3c_bus_create(DEVICE(s), bus_name);
     }
     LINKEDSEMI_I3C_BUS(s->bus)->controller = s;
 

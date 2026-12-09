@@ -363,6 +363,37 @@ static void test_fdt(void)
         fdt_check_string(fdt, "/aliases", alias, i2cs[i].path);
     }
 
+    /* All 16 I3C controllers, as described by ls2010-common.dtsi */
+    static const struct {
+        const char *path;
+        uint32_t irq;
+    } i3cs[] = {
+        { "/soc/i3c@1304000", 37 },
+        { "/soc/i3c@1305000", 36 },
+        { "/soc/i3c@1306000", 35 },
+        { "/soc/i3c@1307000", 34 },
+        { "/soc/i3c@1308000", 33 },
+        { "/soc/i3c@1309000", 32 },
+        { "/soc/i3c@130a000", 31 },
+        { "/soc/i3c@130b000", 30 },
+        { "/soc/i3c@42000000", 29 },
+        { "/soc/i3c@42001000", 28 },
+        { "/soc/i3c@42002000", 27 },
+        { "/soc/i3c@42003000", 26 },
+        { "/soc/i3c@42004000", 25 },
+        { "/soc/i3c@42005000", 24 },
+        { "/soc/i3c@42006000", 23 },
+        { "/soc/i3c@42007000", 22 },
+    };
+    for (int i = 0; i < ARRAY_SIZE(i3cs); i++) {
+        g_autofree char *alias = g_strdup_printf("i3c%d", i);
+
+        fdt_check_string(fdt, i3cs[i].path, "compatible", "linkedsemi,i3c");
+        fdt_check_cells(fdt, i3cs[i].path, "interrupts",
+                        (uint32_t[]){ i3cs[i].irq, 4 }, 2);
+        fdt_check_string(fdt, "/aliases", alias, i3cs[i].path);
+    }
+
     g_free(fdt);
     qtest_quit(qts);
 }
@@ -441,6 +472,31 @@ static void test_i2c_windows(void)
 }
 
 /*
+ * Every I3C controller from ls2010-common.dtsi must be mapped.  R_CCCMASK
+ * (0x10c) is read/write, so write it and read it back: an unmapped window
+ * reads as zero.
+ */
+static void test_i3c_windows(void)
+{
+    static const uint64_t bases[] = {
+        0x1304000ULL, 0x1305000ULL, 0x1306000ULL, 0x1307000ULL,
+        0x1308000ULL, 0x1309000ULL, 0x130a000ULL, 0x130b000ULL,
+        0x42000000ULL, 0x42001000ULL, 0x42002000ULL, 0x42003000ULL,
+        0x42004000ULL, 0x42005000ULL, 0x42006000ULL, 0x42007000ULL,
+    };
+    enum { R_CCCMASK = 0x10c };
+    QTestState *qts = machine_qtest_init();
+
+    for (int i = 0; i < ARRAY_SIZE(bases); i++) {
+        qtest_writel(qts, bases[i] + R_CCCMASK, 0x5a);
+        g_assert_cmphex(qtest_readl(qts, bases[i] + R_CCCMASK), ==, 0x5a);
+        qtest_writel(qts, bases[i] + R_CCCMASK, 0x7f);
+    }
+
+    qtest_quit(qts);
+}
+
+/*
  * The "simulation2" sifive-test device is how a guest asks QEMU to exit;
  * FINISHER_PASS must request a clean shutdown.
  */
@@ -463,6 +519,7 @@ int main(int argc, char **argv)
     qtest_add_func("/riscv/linkedsemi-machine/fdt", test_fdt);
     qtest_add_func("/riscv/linkedsemi-machine/uart-irq", test_uart_irq);
     qtest_add_func("/riscv/linkedsemi-machine/i2c-windows", test_i2c_windows);
+    qtest_add_func("/riscv/linkedsemi-machine/i3c-windows", test_i3c_windows);
     qtest_add_func("/riscv/linkedsemi-machine/plic-clint", test_plic_clint);
     qtest_add_func("/riscv/linkedsemi-machine/sifive-test-exit",
                    test_sifive_test_exit);

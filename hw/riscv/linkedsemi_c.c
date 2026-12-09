@@ -61,7 +61,6 @@
 #define LINKEDSEMI_C_AHB_DMA_IRQ 47
 #define LINKEDSEMI_C_AXI_DMA_IRQ 50
 #define LINKEDSEMI_C_UART12_IRQ 71
-#define LINKEDSEMI_C_I3C0_IRQ 37
 #define LINKEDSEMI_C_EMMC_IRQ 60
 #define LINKEDSEMI_C_RTC_IRQ 116
 #define LINKEDSEMI_C_WDT0_IRQ 2
@@ -160,6 +159,35 @@ static const struct {
     { LINKEDSEMI_C_I2C15, 38 },
 };
 
+/*
+ * I3C controller instances.
+ *
+ * Sixteen identical Linkedsemi I3C cores: i3c0..i3c7 at 0x1304000 +
+ * 0x1000 * n (PLIC 37 down to 30) and i3c8..i3c15 at 0x42000000 +
+ * 0x1000 * n (PLIC 29 down to 22), per ls2010-common.dtsi.
+ */
+static const struct {
+    int memmap_idx;
+    int irq;
+} linkedsemi_c_i3cs[] = {
+    { LINKEDSEMI_C_I3C0,  37 },
+    { LINKEDSEMI_C_I3C1,  36 },
+    { LINKEDSEMI_C_I3C2,  35 },
+    { LINKEDSEMI_C_I3C3,  34 },
+    { LINKEDSEMI_C_I3C4,  33 },
+    { LINKEDSEMI_C_I3C5,  32 },
+    { LINKEDSEMI_C_I3C6,  31 },
+    { LINKEDSEMI_C_I3C7,  30 },
+    { LINKEDSEMI_C_I3C8,  29 },
+    { LINKEDSEMI_C_I3C9,  28 },
+    { LINKEDSEMI_C_I3C10, 27 },
+    { LINKEDSEMI_C_I3C11, 26 },
+    { LINKEDSEMI_C_I3C12, 25 },
+    { LINKEDSEMI_C_I3C13, 24 },
+    { LINKEDSEMI_C_I3C14, 23 },
+    { LINKEDSEMI_C_I3C15, 22 },
+};
+
 typedef struct RISCVLinkedsemiCState {
     /*< private >*/
     MachineState parent;
@@ -214,8 +242,23 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_I2C13]        = { 0x0042009000,    4 * KiB },
     [LINKEDSEMI_C_I2C14]        = { 0x004200a000,    4 * KiB },
     [LINKEDSEMI_C_I2C15]        = { 0x004200b000,    4 * KiB },
-    [LINKEDSEMI_C_I3C0]          = { 0x0001304000,    4 * KiB },
-    [LINKEDSEMI_C_EMMC]        = { 0x0092000000,    16 * KiB },
+    [LINKEDSEMI_C_I3C0]         = { 0x0001304000,    4 * KiB },
+    [LINKEDSEMI_C_I3C1]         = { 0x0001305000,    4 * KiB },
+    [LINKEDSEMI_C_I3C2]         = { 0x0001306000,    4 * KiB },
+    [LINKEDSEMI_C_I3C3]         = { 0x0001307000,    4 * KiB },
+    [LINKEDSEMI_C_I3C4]         = { 0x0001308000,    4 * KiB },
+    [LINKEDSEMI_C_I3C5]         = { 0x0001309000,    4 * KiB },
+    [LINKEDSEMI_C_I3C6]         = { 0x000130a000,    4 * KiB },
+    [LINKEDSEMI_C_I3C7]         = { 0x000130b000,    4 * KiB },
+    [LINKEDSEMI_C_I3C8]         = { 0x0042000000,    4 * KiB },
+    [LINKEDSEMI_C_I3C9]         = { 0x0042001000,    4 * KiB },
+    [LINKEDSEMI_C_I3C10]        = { 0x0042002000,    4 * KiB },
+    [LINKEDSEMI_C_I3C11]        = { 0x0042003000,    4 * KiB },
+    [LINKEDSEMI_C_I3C12]        = { 0x0042004000,    4 * KiB },
+    [LINKEDSEMI_C_I3C13]        = { 0x0042005000,    4 * KiB },
+    [LINKEDSEMI_C_I3C14]        = { 0x0042006000,    4 * KiB },
+    [LINKEDSEMI_C_I3C15]        = { 0x0042007000,    4 * KiB },
+    [LINKEDSEMI_C_EMMC]         = { 0x0092000000,    16 * KiB },
     [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
     [LINKEDSEMI_C_PWM]          = { 0x0042120000,    4 * KiB },
     [LINKEDSEMI_C_CAP]          = { 0x0042121000,    4 * KiB },
@@ -624,21 +667,22 @@ static void create_fdt_i2c(void *fdt, const struct MemMapEntry *mmap,
 
 
 static void create_fdt_i3c(void *fdt, const struct MemMapEntry *mmap,
+                           int memmap_idx, int irq, int id,
                            uint32_t plic_phandle)
 {
-    char *nodename = g_strdup_printf("/soc/i3c@%lx",
-                                     (long)mmap[LINKEDSEMI_C_I3C0].base);
+    g_autofree char *nodename = g_strdup_printf("/soc/i3c@%lx",
+                                                (long)mmap[memmap_idx].base);
+    g_autofree char *alias = g_strdup_printf("i3c%d", id);
 
     qemu_fdt_add_subnode(fdt, nodename);
     qemu_fdt_setprop_string(fdt, nodename, "compatible", "linkedsemi,i3c");
     qemu_fdt_setprop_cells(fdt, nodename, "reg",
-                           HI_CELL(mmap[LINKEDSEMI_C_I3C0].base),
-                           LOW_CELL(mmap[LINKEDSEMI_C_I3C0].base),
-                           HI_CELL(mmap[LINKEDSEMI_C_I3C0].size),
-                           LOW_CELL(mmap[LINKEDSEMI_C_I3C0].size));
+                           HI_CELL(mmap[memmap_idx].base),
+                           LOW_CELL(mmap[memmap_idx].base),
+                           HI_CELL(mmap[memmap_idx].size),
+                           LOW_CELL(mmap[memmap_idx].size));
     qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
-    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
-                           LINKEDSEMI_C_I3C0_IRQ, 0x4);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", irq, 0x4);
     /*
      * Timing values are software-visible estimates only; this model does not
      * simulate wire timing.  The clock is the SoC PCLK used by the driver's
@@ -650,7 +694,7 @@ static void create_fdt_i3c(void *fdt, const struct MemMapEntry *mmap,
     qemu_fdt_setprop_cell(fdt, nodename, "#address-cells", 3);
     qemu_fdt_setprop_cell(fdt, nodename, "#size-cells", 0);
     qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
-    g_free(nodename);
+    qemu_fdt_setprop_string(fdt, "/aliases", alias, nodename);
 }
 
 
@@ -946,7 +990,10 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
         create_fdt_i2c(fdt, mmap, linkedsemi_c_i2cs[i].memmap_idx,
                        linkedsemi_c_i2cs[i].irq, i, plic_phandle);
     }
-    create_fdt_i3c(fdt, mmap, plic_phandle);
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_i3cs); i++) {
+        create_fdt_i3c(fdt, mmap, linkedsemi_c_i3cs[i].memmap_idx,
+                       linkedsemi_c_i3cs[i].irq, i, plic_phandle);
+    }
     create_fdt_rtc(fdt, mmap, plic_phandle);
     create_fdt_pwm(fdt, mmap, plic_phandle);
     create_fdt_cap(fdt, mmap, plic_phandle);
@@ -1272,9 +1319,12 @@ static void linkedsemi_c_init(MachineState *machine)
             irqs[linkedsemi_c_i2cs[i].irq], NULL, i);
     }
 
-    /* Linkedsemi I3C SDR-only controller */
-    linkedsemi_i3c_create(linkedsemi_c_memmap[LINKEDSEMI_C_I3C0].base,
-                          irqs[LINKEDSEMI_C_I3C0_IRQ], NULL, 0);
+    /* Linkedsemi I3C SDR-only controllers (16 identical instances) */
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_i3cs); i++) {
+        linkedsemi_i3c_create(
+            linkedsemi_c_memmap[linkedsemi_c_i3cs[i].memmap_idx].base,
+            irqs[linkedsemi_c_i3cs[i].irq], NULL, i);
+    }
 
     /* Linkedsemi RTC */
     linkedsemi_rtc_create(linkedsemi_c_memmap[LINKEDSEMI_C_RTC].base,

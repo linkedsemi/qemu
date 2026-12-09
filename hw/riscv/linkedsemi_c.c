@@ -225,6 +225,50 @@ static const struct {
     { LINKEDSEMI_C_I3C15, 22 },
 };
 
+/*
+ * Unimplemented SoC devices: every /soc node with a reg region in the
+ * board DTS, enabled or not, that this machine does not model.  Stubbing
+ * their windows keeps guest probes inside a decoded MemoryRegion (logged
+ * as unimplemented) instead of falling through to unassigned memory.
+ *
+ * Deliberately not listed:
+ *  - mailbox@602000 and the KCS/VUART/PCC windows at 0x603000: they lie
+ *    inside the SRAM2 RAM region 0x600000-0x6fffff modelled by this
+ *    machine;
+ *  - the pcie0_ep "xhci_hc" window at 0x94000000: already owned by the
+ *    USB3 controller model.
+ */
+static const struct {
+    const char *name;
+    hwaddr base;
+    hwaddr size;
+} linkedsemi_c_unimplemented[] = {
+    { "ls2010.cpu0-sys",      0x0001300000, 0x1000 },
+    { "ls2010.peci0",         0x0001302000, 0x1000 },
+    { "ls2010.peci1",         0x000130e000, 0x1000 },
+    { "ls2010.otp",           0x01116000, 0x2000 },
+    { "ls2010.trng0",         0x41112000, 0x1000 },
+    { "ls2010.ltpi0",         0x42106000, 0x1000 },
+    { "ls2010.ltpi1",         0x42107000, 0x1000 },
+    { "ls2010.cpu1-sys",      0x60500000, 0x1000 },
+    { "ls2010.adc0",          0x6050b000, 0x100 },
+    { "ls2010.adc1",          0x6050c000, 0x100 },
+    { "ls2010.adc2",          0x6050d000, 0x100 },
+    { "ls2010.periph-sys",    0x96000000, 0x1000 },
+    { "ls2010.pipe-sys",      0x90928000, 0x1000 },
+    { "ls2010.aon-sys",       0xa0001000, 0x100 },
+    { "ls2010.gpio0",         0xa0003000, 0x1000 },
+    { "ls2010.ddr-clk",       0xa4020000, 0x1000 },
+    /* pcie0_ep windows from the board DTS */
+    { "ls2010.pcie0-ep.dbi",  0x90000000, 0x100000 },
+    { "ls2010.pcie0-ep.dbi2", 0x90100000, 0x100000 },
+    { "ls2010.pcie0-ep.atu",  0x90300000, 0x4000 },
+    { "ls2010.pcie0-ep.dma",  0x90380000, 0x2000 },
+    { "ls2010.pcie0-ep.mem",  0x70000000, 0x10000000 },
+    { "ls2010.pcie0-ep.vpn",  0x90900000, 0x10000 },
+    { "ls2010.pcie0-ep.vhub", 0x96012000, 0x1000 },
+};
+
 typedef struct RISCVLinkedsemiCState {
     /*< private >*/
     MachineState parent;
@@ -1457,6 +1501,13 @@ static void linkedsemi_c_init(MachineState *machine)
                              linkedsemi_c_memmap[LINKEDSEMI_C_EMMC].size,
                              irqs[LINKEDSEMI_C_EMMC_IRQ],
                              s->emmc_boot_partition_size);
+
+    /* Stub the SoC devices that are described by the DTS but not modelled */
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_unimplemented); i++) {
+        create_unimplemented_device(linkedsemi_c_unimplemented[i].name,
+                                    linkedsemi_c_unimplemented[i].base,
+                                    linkedsemi_c_unimplemented[i].size);
+    }
 
     /* load/create device tree */
     if (machine->dtb) {

@@ -59,7 +59,8 @@ struct DwcSsiState {
     SysBusDevice parent_obj;
 
     MemoryRegion mmio;
-    SSIBus *spi;
+    SSIBus *spi;             /* bus actually used */
+    SSIBus *spi_bus;         /* externally supplied bus, NULL to create one */
 
     qemu_irq *cs_lines;
     qemu_irq irqs[DWC_SSI_IRQ_COUNT];
@@ -74,6 +75,9 @@ struct DwcSsiState {
 
     DwcSsiConfig cfg;
 
+    /* Instance id used to name the SSI bus ("spi.<id>") */
+    uint8_t device_id;
+
     uint32_t irq_latched;
     uint32_t phase;
     uint32_t remaining_frames;
@@ -81,4 +85,25 @@ struct DwcSsiState {
 
     int active_cs;
 };
+
+/**
+ * linkedsemi_dwc_ssi_create:
+ * @addr: MMIO base address
+ * @irq: combined interrupt line; may be NULL when the line is unused
+ * @bus: SSI bus to attach to, or NULL to let the controller create one
+ * @num_cs: number of chip selects
+ * @device_id: instance id used to name the bus when @bus is NULL
+ *
+ * Create, realize and map a DWC SSI controller.  The SoC wires the nine
+ * separate SSI interrupt outputs through an OR gate onto one PLIC input;
+ * that is done here so every machine instance shares the same wiring.
+ * When @bus is NULL the controller owns a bus named "spi.<id>", available
+ * through qdev_get_child_bus(dev, "spi.<id>").
+ *
+ * Returns: pointer to the created DeviceState
+ */
+DeviceState *linkedsemi_dwc_ssi_create(hwaddr addr, qemu_irq irq,
+                                       SSIBus *bus, uint32_t num_cs,
+                                       uint8_t device_id);
+
 #endif /* HW_SSI_DWC_SSI_H */

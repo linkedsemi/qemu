@@ -187,6 +187,7 @@ config RISCV_LINKEDSEMI_C
     select LINKEDSEMI_WDT
     select LINKEDSEMI_PWM
     select LINKEDSEMI_TACH
+    select LINKEDSEMI_VUSB
     select USB_XHCI_SYSBUS
 
 config CBQRI_EXAMPLE_SOC

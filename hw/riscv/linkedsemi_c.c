@@ -44,6 +44,7 @@
 #include "hw/usb/hcd-xhci-sysbus.h"
 #include "hw/usb/linkedsemi_vusb.h"
 #include "hw/sd/sdhci.h"
+#include "hw/sd/sd.h"
 #include "hw/dma/dma-hs.h"
 #include "hw/misc/unimp.h"
 #include "sysemu/blockdev.h"
@@ -72,6 +73,7 @@
 #define LINKEDSEMI_C_CAP_IRQ 130
 #define LINKEDSEMI_C_VUSB0_IRQ 179
 #define LINKEDSEMI_C_VUSB1_IRQ 178
+#define LINKEDSEMI_C_SD0_IRQ 56
 
 /*
  * The four USB controllers are Synopsys DWC_usb3 cores driven through QEMU's
@@ -92,6 +94,22 @@
  * out because the model does not implement them.
  */
 #define LINKEDSEMI_C_EMMC_CAPAB (0x057834b4ULL | (1ULL << 18))
+/*
+ * CAPABILITIES1/2 (0x40/0x44) of the SD slot instance, UM V0.6 §3.40.2.28-29
+ * see docs/system/riscv/cmu910-sd.md for the field breakdown.
+ *
+ * Manual CAPABILITIES1 = 0x2769_0a8a: removable slot (SLOT_TYPE 0), 3.3/3.0/1.8
+ * V, SDMA, high speed, ADMA2, max block 1024 B, base clock 0x0a and timeout
+ * clock 0x0a.  Bit 29 (ASYNC_INT) is cleared here because QEMU's sdhci has no
+ * asynchronous interrupt support - sdhci_check_capareg() itself reports it as
+ * unsupported - and advertising it would invite the guest to use a pin that
+ * does not exist.
+ *
+ * The upper half is left zero: CAPABILITIES2 claims SDR50/SDR104/DDR50/ADMA3,
+ * none of which QEMU implements.  With them cleared the guest settles on
+ * 4-bit high speed, which the model does support.
+ */
+#define LINKEDSEMI_C_SD0_CAPAB  0x07690a8aULL
 
 enum {
     /* Sources 1..240, matching riscv,ndev = <240> in the board DTS */
@@ -298,6 +316,7 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_SPI1]         = { 0x0063000000,    64 * KiB },
     [LINKEDSEMI_C_SPI2]         = { 0x0064000000,    64 * KiB },
     [LINKEDSEMI_C_AHB_DMA]      = { 0x0001200000,    16 * KiB },
+    [LINKEDSEMI_C_SD0]          = { 0x0001204000,    16 * KiB },
     [LINKEDSEMI_C_AXI_DMA]      = { 0x0065100000,    16 * KiB },
     /*
     [LINKEDSEMI_C_CPU0_SYSCON]  = { 0x0001300000,    4 * KiB },
@@ -1024,6 +1043,49 @@ static void create_fdt_emmc(void *fdt, const struct MemMapEntry *mmap,
     g_free(nodename);
 }
 
+static void create_fdt_sd0(void *fdt, const struct MemMapEntry *mmap,
+                           uint32_t plic_phandle, uint32_t clk_phandle)
+{
+    static const char * const sdhci_compat[2] = {
+        "snps,dwcmshc-sdhci", "thead,th1520-dwcmshc"
+    };
+    char *nodename = g_strdup_printf("/soc/sd0@%lx",
+                                     (long)mmap[LINKEDSEMI_C_SD0].base);
+    char *emmc_node = g_strdup_printf("/soc/mmc@%lx",
+                                      (long)mmap[LINKEDSEMI_C_EMMC].base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string_array(fdt, nodename, "compatible",
+                                  (char **)&sdhci_compat,
+                                  ARRAY_SIZE(sdhci_compat));
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_SD0].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_SD0].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_SD0].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_SD0].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_SD0_IRQ, 4);
+    qemu_fdt_setprop_cell(fdt, nodename, "clocks", clk_phandle);
+    qemu_fdt_setprop_string(fdt, nodename, "clock-names", "core");
+    /* removable 4-bit SD slot, card detect not routed to a GPIO */
+    qemu_fdt_setprop_cell(fdt, nodename, "bus-width", 4);
+    qemu_fdt_setprop(fdt, nodename, "broken-cd", NULL, 0);
+    qemu_fdt_setprop(fdt, nodename, "disable-wp", NULL, 0);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+
+    /*
+     * Both controllers are DWC_mshc, so give them deterministic host numbers:
+     * the soldered eMMC becomes mmc0 (/dev/mmcblk0) and the slot mmc1
+     * (/dev/mmcblk1), independent of probe order.
+     */
+    qemu_fdt_setprop_string(fdt, "/aliases", "mmc0", emmc_node);
+    qemu_fdt_setprop_string(fdt, "/aliases", "mmc1", nodename);
+
+    g_free(emmc_node);
+    g_free(nodename);
+}
+
 
 static uint32_t create_fdt_ahb_dma(void *fdt, const struct MemMapEntry *mmap,
                                    uint32_t plic_phandle, uint32_t *phandle)
@@ -1161,6 +1223,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                        linkedsemi_c_wdts[i].irq, plic_phandle);
     }
     create_fdt_emmc(fdt, mmap, plic_phandle, core_clk_phandle);
+    create_fdt_sd0(fdt, mmap, plic_phandle, core_clk_phandle);
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_usbs); i++) {
         create_fdt_usb(fdt, mmap, linkedsemi_c_usbs[i].memmap_idx,
                        linkedsemi_c_usbs[i].irq, plic_phandle);
@@ -1217,6 +1280,54 @@ static void linkedsemi_c_usb_create(hwaddr base, hwaddr size, qemu_irq irq,
      */
     create_unimplemented_device(fence_name, base + XHCI_LEN_REGS,
                                 size - XHCI_LEN_REGS);
+}
+
+/*
+ * Create the SD slot controller.
+ *
+ * Same DWC_mshc IP as the soldered eMMC, so it is the same QEMU model with a
+ * different capability word: a removable 4-bit slot instead of an embedded
+ * 8-bit device.  Only the standard SDHCI register window (0x100 bytes) is
+ * modelled; the rest of the 16 KiB aperture - the Command Queue block at
+ * 0x180, the DWC vendor registers at 0x508 and the shared bus control at 0xF6C
+ * - is mapped as "unimplemented" so the guest reads zero instead of faulting
+ * and therefore never enables features the model lacks.
+ *
+ * The card comes from the second '-drive if=sd' (index 1); the eMMC instance
+ * owns index 0.
+ */
+static void linkedsemi_c_sd_create(hwaddr base, hwaddr size, qemu_irq irq)
+{
+    DeviceState *sdhci = qdev_new(TYPE_SYSBUS_SDHCI);
+    DriveInfo *sd_dinfo;
+
+    /*
+     * QEMU's sdhci only accepts spec v2/v3 (sdhci_init_readonly_registers()
+     * rejects 4), so HOST_CNTRL_VERS reads 0x2402: vendor byte 0x24 is QEMU's
+     * own id (SDHC_HCVER_VENDOR; the manual has 0x0 there and the model cannot
+     * override it) and the low byte is spec v3.00.  The manual reports 0x0005
+     * (SD Host v4.20).  Nothing the model implements differs.
+     */
+    qdev_prop_set_uint8(sdhci, "sd-spec-version", 3);
+    qdev_prop_set_uint64(sdhci, "capareg", LINKEDSEMI_C_SD0_CAPAB);
+    sysbus_realize_and_unref(SYS_BUS_DEVICE(sdhci), &error_fatal);
+    sysbus_mmio_map(SYS_BUS_DEVICE(sdhci), 0, base);
+    sysbus_connect_irq(SYS_BUS_DEVICE(sdhci), 0, irq);
+
+    create_unimplemented_device("linkedsemi_c.sd0-vendor", base + 0x100,
+                                size - 0x100);
+
+    sd_dinfo = drive_get(IF_SD, 0, 1);
+    if (!sd_dinfo) {
+        return;
+    }
+
+    DeviceState *card = qdev_new(TYPE_SD_CARD);
+
+    qdev_prop_set_drive_err(card, "drive", blk_by_legacy_dinfo(sd_dinfo),
+                            &error_fatal);
+    qdev_realize_and_unref(card, qdev_get_child_bus(sdhci, "sd-bus"),
+                           &error_fatal);
 }
 
 /*
@@ -1528,6 +1639,11 @@ static void linkedsemi_c_init(MachineState *machine)
                              linkedsemi_c_memmap[LINKEDSEMI_C_EMMC].size,
                              irqs[LINKEDSEMI_C_EMMC_IRQ],
                              s->emmc_boot_partition_size);
+
+    /* SD slot: same DWC_mshc, removable 4-bit card on '-drive if=sd,index=1' */
+    linkedsemi_c_sd_create(linkedsemi_c_memmap[LINKEDSEMI_C_SD0].base,
+                           linkedsemi_c_memmap[LINKEDSEMI_C_SD0].size,
+                           irqs[LINKEDSEMI_C_SD0_IRQ]);
 
     /* Stub the SoC devices that are described by the DTS but not modelled */
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_unimplemented); i++) {

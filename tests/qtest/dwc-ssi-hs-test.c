@@ -30,8 +30,12 @@
  * DFS = 7 (8 bits) at bits 4:0, Motorola SPI */
 #define CTRLR0_RO     ((2u << 10) | (7u << 0))
 
-/* Locate a device by child type under /machine/unattached. */
-static char *find_device(QTestState *qts, const char *child_type)
+/*
+ * Locate a device by child type and device-id under /machine/unattached.
+ * The machine creates four dwc-ssi controllers, so the type alone is not
+ * enough to pick the fwqspi instance (device-id 0).
+ */
+static char *find_device(QTestState *qts, const char *child_type, int id)
 {
     QDict *resp;
     QList *children;
@@ -47,11 +51,23 @@ static char *find_device(QTestState *qts, const char *child_type)
         QDict *child = qobject_to(QDict, qlist_pop(children));
         const char *name = qdict_get_str(child, "name");
         const char *type = qdict_get_try_str(child, "type");
+        g_autofree char *cand = NULL;
+        QDict *get;
 
-        if (type && strcmp(type, child_type) == 0) {
-            found = g_strdup_printf("/machine/unattached/%s", name);
+        if (!type || strcmp(type, child_type) != 0) {
+            continue;
+        }
+        cand = g_strdup_printf("/machine/unattached/%s", name);
+        get = qtest_qmp(qts, "{ 'execute': 'qom-get',"
+                             "  'arguments': { 'path': %s,"
+                             "                 'property': 'device-id' } }",
+                        cand);
+        if (qdict_get_int(get, "return") == id) {
+            found = g_steal_pointer(&cand);
+            qobject_unref(get);
             break;
         }
+        qobject_unref(get);
     }
     g_assert_nonnull(found);
     return found;
@@ -60,7 +76,7 @@ static char *find_device(QTestState *qts, const char *child_type)
 static void test_rx_watermark_req(void)
 {
     QTestState *qts = qtest_init("-M linkedsemi_c -m 256M");
-    g_autofree char *ssi = find_device(qts, "child<dwc-ssi>");
+    g_autofree char *ssi = find_device(qts, "child<dwc-ssi>", 0);
     bool req;
     int i;
 
@@ -105,7 +121,7 @@ static void test_rx_watermark_req(void)
 static void test_rx_single(void)
 {
     QTestState *qts = qtest_init("-M linkedsemi_c -m 256M");
-    g_autofree char *ssi = find_device(qts, "child<dwc-ssi>");
+    g_autofree char *ssi = find_device(qts, "child<dwc-ssi>", 0);
 
     qtest_irq_intercept_out_named(qts, ssi, "dma-rx-single");
 
@@ -133,7 +149,7 @@ static void test_rx_single(void)
 static void test_rx_ack_loop(void)
 {
     QTestState *qts = qtest_init("-M linkedsemi_c -m 256M");
-    g_autofree char *ssi = find_device(qts, "child<dwc-ssi>");
+    g_autofree char *ssi = find_device(qts, "child<dwc-ssi>", 0);
 
     qtest_irq_intercept_out_named(qts, ssi, "dma-rx-req");
 
@@ -172,7 +188,7 @@ static void test_rx_ack_loop(void)
 static void test_rx_single_ack_loop(void)
 {
     QTestState *qts = qtest_init("-M linkedsemi_c -m 256M");
-    g_autofree char *ssi = find_device(qts, "child<dwc-ssi>");
+    g_autofree char *ssi = find_device(qts, "child<dwc-ssi>", 0);
 
     qtest_irq_intercept_out_named(qts, ssi, "dma-rx-single");
 

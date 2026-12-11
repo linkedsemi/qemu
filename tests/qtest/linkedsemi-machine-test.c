@@ -325,15 +325,99 @@ static void test_fdt(void)
     fdt_check_string(fdt, "/aliases", "sgmii0",
                      "/soc/ethernet@65000000");
 
-    /* eMMC and I2C0 */
+    /* eMMC */
     fdt_check_string_array_first(fdt, "/soc/mmc@92000000",
                                  "compatible", "snps,dwcmshc-sdhci");
     fdt_check_cells(fdt, "/soc/mmc@92000000", "interrupts",
                     (uint32_t[]){ 60, 4 }, 2);
-    fdt_check_string(fdt, "/soc/i2c@96002000",
-                     "compatible", "linkedsemi,ls-i2c");
-    fdt_check_cells(fdt, "/soc/i2c@96002000", "interrupts",
-                    (uint32_t[]){ 45, 4 }, 2);
+
+    /* All 16 I2C controllers, as described by ls2010-common.dtsi */
+    static const struct {
+        const char *path;
+        uint32_t irq;
+    } i2cs[] = {
+        { "/soc/i2c@96002000", 83 },
+        { "/soc/i2c@96003000", 82 },
+        { "/soc/i2c@96004000", 81 },
+        { "/soc/i2c@96005000", 80 },
+        { "/soc/i2c@96006000", 79 },
+        { "/soc/i2c@96007000", 78 },
+        { "/soc/i2c@96008000", 77 },
+        { "/soc/i2c@96009000", 76 },
+        { "/soc/i2c@9600a000", 75 },
+        { "/soc/i2c@9600b000", 74 },
+        { "/soc/i2c@9600c000", 73 },
+        { "/soc/i2c@9600d000", 72 },
+        { "/soc/i2c@42008000", 41 },
+        { "/soc/i2c@42009000", 40 },
+        { "/soc/i2c@4200a000", 39 },
+        { "/soc/i2c@4200b000", 38 },
+    };
+    for (int i = 0; i < ARRAY_SIZE(i2cs); i++) {
+        g_autofree char *alias = g_strdup_printf("i2c%d", i);
+
+        fdt_check_string(fdt, i2cs[i].path, "compatible",
+                         "linkedsemi,ls-i2c");
+        fdt_check_cells(fdt, i2cs[i].path, "interrupts",
+                        (uint32_t[]){ i2cs[i].irq, 4 }, 2);
+        fdt_check_string(fdt, "/aliases", alias, i2cs[i].path);
+    }
+
+    /* All 16 I3C controllers, as described by ls2010-common.dtsi */
+    static const struct {
+        const char *path;
+        uint32_t irq;
+    } i3cs[] = {
+        { "/soc/i3c@1304000", 37 },
+        { "/soc/i3c@1305000", 36 },
+        { "/soc/i3c@1306000", 35 },
+        { "/soc/i3c@1307000", 34 },
+        { "/soc/i3c@1308000", 33 },
+        { "/soc/i3c@1309000", 32 },
+        { "/soc/i3c@130a000", 31 },
+        { "/soc/i3c@130b000", 30 },
+        { "/soc/i3c@42000000", 29 },
+        { "/soc/i3c@42001000", 28 },
+        { "/soc/i3c@42002000", 27 },
+        { "/soc/i3c@42003000", 26 },
+        { "/soc/i3c@42004000", 25 },
+        { "/soc/i3c@42005000", 24 },
+        { "/soc/i3c@42006000", 23 },
+        { "/soc/i3c@42007000", 22 },
+    };
+    for (int i = 0; i < ARRAY_SIZE(i3cs); i++) {
+        g_autofree char *alias = g_strdup_printf("i3c%d", i);
+
+        fdt_check_string(fdt, i3cs[i].path, "compatible", "linkedsemi,i3c");
+        fdt_check_cells(fdt, i3cs[i].path, "interrupts",
+                        (uint32_t[]){ i3cs[i].irq, 4 }, 2);
+        fdt_check_string(fdt, "/aliases", alias, i3cs[i].path);
+    }
+
+    /* DWC SSI controllers: fwqspi with the boot flash, spi0..spi2 */
+    static const struct {
+        const char *path;
+        const char *compatible;
+        uint32_t irq;
+        uint32_t num_cs;
+    } spis[] = {
+        { "/soc/spi@61000000", "linkedsemi,dwc-ssi-1.01a", 44, 3 },
+        { "/soc/spi@62000000", "linkedsemi,dw-apb-ssi",     5, 3 },
+        { "/soc/spi@63000000", "linkedsemi,dw-apb-ssi",     4, 3 },
+        { "/soc/spi@64000000", "linkedsemi,dw-apb-ssi",     3, 2 },
+    };
+    for (int i = 0; i < ARRAY_SIZE(spis); i++) {
+        fdt_check_string_array_first(fdt, spis[i].path, "compatible",
+                                     spis[i].compatible);
+        fdt_check_cells(fdt, spis[i].path, "interrupts",
+                        (uint32_t[]){ spis[i].irq, 4 }, 2);
+        fdt_check_cells(fdt, spis[i].path, "num-cs",
+                        (uint32_t[]){ spis[i].num_cs }, 1);
+    }
+    fdt_check_string(fdt, "/soc/spi@61000000/flash@0",
+                     "compatible", "jedec,spi-nor");
+    fdt_check_string(fdt, "/soc/spi@62000000/spidev@0",
+                     "compatible", "rohm,dh2228fv");
 
     g_free(fdt);
     qtest_quit(qts);
@@ -390,6 +474,75 @@ static void test_plic_clint(void)
 }
 
 /*
+ * Every I2C controller from ls2010-common.dtsi must be mapped.  CR1.PE is
+ * writable, so write it and read it back: an unmapped window reads as zero.
+ */
+static void test_i2c_windows(void)
+{
+    static const uint64_t bases[] = {
+        0x96002000ULL, 0x96003000ULL, 0x96004000ULL, 0x96005000ULL,
+        0x96006000ULL, 0x96007000ULL, 0x96008000ULL, 0x96009000ULL,
+        0x9600a000ULL, 0x9600b000ULL, 0x9600c000ULL, 0x9600d000ULL,
+        0x42008000ULL, 0x42009000ULL, 0x4200a000ULL, 0x4200b000ULL,
+    };
+    QTestState *qts = machine_qtest_init();
+
+    for (int i = 0; i < ARRAY_SIZE(bases); i++) {
+        qtest_writel(qts, bases[i], 1); /* CR1.PE */
+        g_assert_cmphex(qtest_readl(qts, bases[i]), ==, 1);
+        qtest_writel(qts, bases[i], 0);
+    }
+
+    qtest_quit(qts);
+}
+
+/*
+ * Every I3C controller from ls2010-common.dtsi must be mapped.  R_CCCMASK
+ * (0x10c) is read/write, so write it and read it back: an unmapped window
+ * reads as zero.
+ */
+static void test_i3c_windows(void)
+{
+    static const uint64_t bases[] = {
+        0x1304000ULL, 0x1305000ULL, 0x1306000ULL, 0x1307000ULL,
+        0x1308000ULL, 0x1309000ULL, 0x130a000ULL, 0x130b000ULL,
+        0x42000000ULL, 0x42001000ULL, 0x42002000ULL, 0x42003000ULL,
+        0x42004000ULL, 0x42005000ULL, 0x42006000ULL, 0x42007000ULL,
+    };
+    enum { R_CCCMASK = 0x10c };
+    QTestState *qts = machine_qtest_init();
+
+    for (int i = 0; i < ARRAY_SIZE(bases); i++) {
+        qtest_writel(qts, bases[i] + R_CCCMASK, 0x5a);
+        g_assert_cmphex(qtest_readl(qts, bases[i] + R_CCCMASK), ==, 0x5a);
+        qtest_writel(qts, bases[i] + R_CCCMASK, 0x7f);
+    }
+
+    qtest_quit(qts);
+}
+
+/*
+ * Every DWC SSI controller from ls2010-common.dtsi must be mapped.  The
+ * version register (0x5c) reads a fixed non-zero value on every instance,
+ * while an unmapped window reads as zero.
+ */
+static void test_spi_windows(void)
+{
+    static const uint64_t bases[] = {
+        0x61000000ULL, 0x62000000ULL, 0x63000000ULL, 0x64000000ULL,
+    };
+    enum { R_SSIC_VERSION_ID = 0x5c, DWC_SSI_VERSION = 0x3130332a };
+    QTestState *qts = machine_qtest_init();
+
+    for (int i = 0; i < ARRAY_SIZE(bases); i++) {
+        g_assert_cmphex(qtest_readl(qts, bases[i] + R_SSIC_VERSION_ID), ==,
+                        DWC_SSI_VERSION);
+    }
+
+    qtest_quit(qts);
+}
+
+/*
  * The "simulation2" sifive-test device is how a guest asks QEMU to exit;
  * FINISHER_PASS must request a clean shutdown.
  */
@@ -411,6 +564,9 @@ int main(int argc, char **argv)
                    test_reset_vector);
     qtest_add_func("/riscv/linkedsemi-machine/fdt", test_fdt);
     qtest_add_func("/riscv/linkedsemi-machine/uart-irq", test_uart_irq);
+    qtest_add_func("/riscv/linkedsemi-machine/i2c-windows", test_i2c_windows);
+    qtest_add_func("/riscv/linkedsemi-machine/i3c-windows", test_i3c_windows);
+    qtest_add_func("/riscv/linkedsemi-machine/spi-windows", test_spi_windows);
     qtest_add_func("/riscv/linkedsemi-machine/plic-clint", test_plic_clint);
     qtest_add_func("/riscv/linkedsemi-machine/sifive-test-exit",
                    test_sifive_test_exit);

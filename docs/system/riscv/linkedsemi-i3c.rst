@@ -34,12 +34,12 @@ Composition
      - Test target used by the qtests
      - ``mock-i3c-target``
 
-The controller creates an I3C bus named ``linkedsemi-i3c.<device-id>`` and a
-legacy I2C sub-bus named ``linkedsemi-i3c.<device-id>-legacy-i2c``.  Targets
-are attached with ``-device <type>,bus=linkedsemi-i3c.0``.  The ``device_id``
-argument of ``linkedsemi_i3c_create()`` is stored in the device before
-realize, so a machine with several controllers gets unique bus and legacy
-sub-bus names (``0``, ``1``, ...).
+The controller creates an I3C bus named ``i3c.<device-id>`` and a legacy I2C
+sub-bus named ``i3c.<device-id>-legacy-i2c``, matching the naming of the I2C
+controller buses.  Targets are attached with ``-device <type>,bus=i3c.0``.
+The ``device_id`` argument of ``linkedsemi_i3c_create()`` is stored in the
+device before realize, so a machine with several controllers gets unique bus
+and legacy sub-bus names (``0``, ``1``, ...).
 
 The bus is the Linkedsemi-specific ``linkedsemi-i3c-bus`` type (a
 ``TYPE_I3C_BUS`` subclass).  IBI callbacks are installed on that subclass and
@@ -337,4 +337,4 @@ Minimum DT node for such a board::
     };
 
 The QEMU side attaches the peer with
-``-device mock-i3c-target,bus=linkedsemi-i3c.0,static-address=0x32,...``.
+``-device mock-i3c-target,bus=i3c.0,static-address=0x32,...``.

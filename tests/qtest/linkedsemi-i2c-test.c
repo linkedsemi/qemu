@@ -116,9 +116,10 @@
 
 /*
  * External target attached to the controller bus by i2c_qtest_init().
- * The controller is the only master on the bus.
+ * The controller is the only master on the bus.  0x50 carries a 24c256
+ * EEPROM attached with -device, like any other board I2C device.
  */
-#define TARGET_ADDR         0x50
+#define TARGET_ADDR         0x51
 /* Address programmed in OAR1/OAR2 when the target logic is exercised. */
 #define SELF_ADDR           0x2A
 #define ABSENT_ADDR         0x33
@@ -136,15 +137,24 @@ static const uint8_t edid_head[] = {
 
 static QTestState *i2c_qtest_init(void)
 {
+    /*
+     * The machine now creates all sixteen I2C controllers, so the old
+     * "/linkedsemi-i2c/i2c.0" shorthand is ambiguous (it matches by driver
+     * type).  Address the bus by its unique name instead: qbus_find_recursive
+     * matches "i2c.0" directly.  The DDC must sit on i2c0 at 0x96002000.
+     * Address 0x50 carries a user-supplied 24c256 EEPROM.
+     */
     return qtest_init("-M linkedsemi_c -m 256M -display none -serial none "
-                      "-device i2c-ddc,address=0x50,"
-                      "bus=/linkedsemi-i2c/i2c.0");
+                      "-device at24c-eeprom,address=0x50,bus=i2c.0,"
+                      "rom-size=32768 "
+                      "-device i2c-ddc,address=0x51,bus=i2c.0");
 }
 
 /*
- * The machine creates the controller with linkedsemi_i2c_create(), so the
- * device has no named QOM path: qdev parks it under /machine/unattached.
- * Locate it by type for IRQ interception.
+ * The machine creates the controllers with linkedsemi_i2c_create(), so the
+ * devices have no named QOM path: qdev parks them under /machine/unattached.
+ * With sixteen controllers of the same type we cannot pick the first match;
+ * identify the one this test drives by its device-id property (i2c0 == 0).
  */
 static char *i2c_controller_path(QTestState *qts)
 {
@@ -157,12 +167,24 @@ static char *i2c_controller_path(QTestState *qts)
     g_assert_nonnull(list);
     QLIST_FOREACH_ENTRY(list, entry) {
         QDict *child = qobject_to(QDict, qlist_entry_obj(entry));
+        g_autofree char *cand = NULL;
+        QDict *get;
 
-        if (!strcmp(qdict_get_str(child, "type"), "child<linkedsemi-i2c>")) {
-            path = g_strdup_printf("/machine/unattached/%s",
-                                   qdict_get_str(child, "name"));
+        if (strcmp(qdict_get_str(child, "type"), "child<linkedsemi-i2c>")) {
+            continue;
+        }
+        cand = g_strdup_printf("/machine/unattached/%s",
+                               qdict_get_str(child, "name"));
+        get = qtest_qmp(qts, "{ 'execute': 'qom-get',"
+                             "  'arguments': { 'path': %s,"
+                             "                 'property': 'device-id' } }",
+                        cand);
+        if (qdict_get_int(get, "return") == 0) {
+            path = g_steal_pointer(&cand);
+            qobject_unref(get);
             break;
         }
+        qobject_unref(get);
     }
     qobject_unref(resp);
     g_assert_nonnull(path);
@@ -1296,6 +1318,44 @@ static void test_driver_isr_write_read(void)
     qtest_quit(qts);
 }
 
+/*
+ * A 24c256 EEPROM attached with -device on i2c0 at 0x50 (the way board I2C
+ * devices are added).  Point it at word address 0 and read four blank bytes.
+ */
+static void test_external_eeprom(void)
+{
+    const uint8_t word_addr[] = { 0x00, 0x00 };
+    const uint8_t blank[] = { 0x00, 0x00, 0x00, 0x00 };
+    QTestState *qts = i2c_qtest_init();
+    uint32_t sr;
+
+    i2c_master_enable(qts);
+
+    /* Set the 16-bit word address. */
+    i2c_preload_tx(qts, word_addr, sizeof(word_addr));
+    i2c_writeb(qts, R_CR2 + 2, sizeof(word_addr));
+    i2c_writeb(qts, R_CR2 + 3, 0);
+    i2c_writew(qts, R_CR2, i2c_sadd(0x50) | CR2_START);
+
+    sr = i2c_sr(qts);
+    g_assert_cmphex(sr & SR_NACKF, ==, 0);
+    g_assert_cmphex(sr & SR_TC, ==, SR_TC);
+    i2c_writew(qts, R_CR2, i2c_sadd(0x50) | CR2_STOP);
+
+    /* A fresh EEPROM reads back as all zeroes. */
+    i2c_writeb(qts, R_CR2 + 2, sizeof(blank));
+    i2c_writeb(qts, R_CR2 + 3, 0);
+    i2c_writew(qts, R_CR2, i2c_sadd(0x50) | CR2_RD_WRN | CR2_START);
+
+    sr = i2c_sr(qts);
+    g_assert_cmphex(sr & SR_NACKF, ==, 0);
+    g_assert_cmphex(sr & SR_TC, ==, SR_TC);
+    i2c_expect_rx(qts, blank, sizeof(blank));
+    i2c_writew(qts, R_CR2, i2c_sadd(0x50) | CR2_RD_WRN | CR2_STOP);
+
+    qtest_quit(qts);
+}
+
 int main(int argc, char **argv)
 {
     g_test_init(&argc, &argv, NULL);
@@ -1306,6 +1366,8 @@ int main(int argc, char **argv)
     qtest_add_func("/riscv64/linkedsemi-i2c/pe-reenable",
                    test_pe_reenable_keeps_oar);
     qtest_add_func("/riscv64/linkedsemi-i2c/irq", test_irq_enable_and_clear);
+    qtest_add_func("/riscv64/linkedsemi-i2c/external-eeprom",
+                   test_external_eeprom);
     qtest_add_func("/riscv64/linkedsemi-i2c/master-tx", test_master_tx);
     qtest_add_func("/riscv64/linkedsemi-i2c/master-rx", test_master_rx);
     qtest_add_func("/riscv64/linkedsemi-i2c/reload-write",

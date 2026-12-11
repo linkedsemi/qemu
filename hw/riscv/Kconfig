@@ -172,6 +172,8 @@ config RISCV_XIAOHUI
 
 config RISCV_LINKEDSEMI_C
     bool
+    # Board EEPROMs are attached from the command line with -device
+    select AT24C
     select CSKY_UART
     select DWC_SSI
     select LINKEDSEMI_DWMAC

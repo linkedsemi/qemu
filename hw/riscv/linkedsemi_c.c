@@ -269,7 +269,6 @@ static const struct {
     { "ls2010.pcie0-ep.dma",  0x90380000, 0x2000 },
     { "ls2010.pcie0-ep.mem",  0x70000000, 0x10000000 },
     { "ls2010.pcie0-ep.vpn",  0x90900000, 0x10000 },
-    { "ls2010.pcie0-ep.vhub", 0x96012000, 0x1000 },
 };
 
 typedef struct RISCVLinkedsemiCState {

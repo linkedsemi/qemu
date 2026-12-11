@@ -91,4 +91,7 @@ endif
 
 system_ss.add(when: ['CONFIG_USB', 'CONFIG_XEN_BUS', libusb], if_true: files('xen-usb.c'))
 
+# Linkedsemi CMU910PIX Virtual_USB register mailbox (not a USB controller)
+system_ss.add(when: 'CONFIG_LINKEDSEMI_VUSB', if_true: files('linkedsemi_vusb.c'))
+
 modules += { 'hw-usb': hw_usb_modules }

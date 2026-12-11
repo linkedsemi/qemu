@@ -42,6 +42,7 @@
 #include "hw/misc/linkedsemi_fanpwm.h"
 #include "hw/misc/linkedsemi_fantach.h"
 #include "hw/usb/hcd-xhci-sysbus.h"
+#include "hw/usb/linkedsemi_vusb.h"
 #include "hw/sd/sdhci.h"
 #include "hw/dma/dma-hs.h"
 #include "hw/misc/unimp.h"
@@ -69,6 +70,8 @@
 #define LINKEDSEMI_C_USB3_01_IRQ 64
 #define LINKEDSEMI_C_PWM_IRQ 129
 #define LINKEDSEMI_C_CAP_IRQ 130
+#define LINKEDSEMI_C_VUSB0_IRQ 179
+#define LINKEDSEMI_C_VUSB1_IRQ 178
 
 /*
  * The four USB controllers are Synopsys DWC_usb3 cores driven through QEMU's
@@ -266,7 +269,6 @@ static const struct {
     { "ls2010.pcie0-ep.dma",  0x90380000, 0x2000 },
     { "ls2010.pcie0-ep.mem",  0x70000000, 0x10000000 },
     { "ls2010.pcie0-ep.vpn",  0x90900000, 0x10000 },
-    { "ls2010.pcie0-ep.vhub", 0x96012000, 0x1000 },
 };
 
 typedef struct RISCVLinkedsemiCState {
@@ -352,6 +354,8 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_USB3_01]      = { 0x0094100000,    1 * MiB },
     [LINKEDSEMI_C_USB2_00]      = { 0x0094200000,    512 * KiB },
     [LINKEDSEMI_C_USB2_01]      = { 0x0094280000,    512 * KiB },
+    [LINKEDSEMI_C_VUSB0]        = { 0x0096012000,    4 * KiB },
+    [LINKEDSEMI_C_VUSB1]        = { 0x0096013000,    4 * KiB },
 };
 
 /*
@@ -394,6 +398,22 @@ static const struct {
     { LINKEDSEMI_C_USB3_01, LINKEDSEMI_C_USB3_01_IRQ, 2, 1 },
     { LINKEDSEMI_C_USB2_00, LINKEDSEMI_C_USB2_00_IRQ, 2, 0 },
     { LINKEDSEMI_C_USB2_01, LINKEDSEMI_C_USB2_01_IRQ, 2, 0 },
+};
+
+/*
+ * Virtual_USB instances modelled on this machine.
+ *
+ * This block is not a USB controller: the xHCI engine lives in the vendor's
+ * software driver (drivers/usb/gadget/udc/pcie_vusb/) and the 4 KiB window is
+ * only the register mail box between that engine and the host on the other
+ * side of PCIe.  Both instances are modelled, see hw/usb/linkedsemi_vusb.c.
+ */
+static const struct {
+    int memmap_idx;
+    int irq;
+} linkedsemi_c_vusbs[] = {
+    { LINKEDSEMI_C_VUSB0, LINKEDSEMI_C_VUSB0_IRQ },
+    { LINKEDSEMI_C_VUSB1, LINKEDSEMI_C_VUSB1_IRQ },
 };
 
 static void create_fdt_root(void *fdt)
@@ -1494,6 +1514,13 @@ static void linkedsemi_c_init(MachineState *machine)
                                 irqs[linkedsemi_c_usbs[i].irq],
                                 linkedsemi_c_usbs[i].u2_ports,
                                 linkedsemi_c_usbs[i].u3_ports);
+    }
+
+    /* Virtual USB controllers */
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_vusbs); i++) {
+        linkedsemi_vusb_create(
+            linkedsemi_c_memmap[linkedsemi_c_vusbs[i].memmap_idx].base,
+            irqs[linkedsemi_c_vusbs[i].irq]);
     }
 
     /* eMMC: Synopsys DWC_mshc SDHCI controller with soldered card */

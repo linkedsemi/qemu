@@ -264,6 +264,7 @@ qtests_riscv64 = \
                                                               'linkedsemi-pwm-test',
                                                               'linkedsemi-tach-test',
                                                               'linkedsemi-usb-test',
+                                                              'linkedsemi-vusb-test',
                                                               'linkedsemi-wdt-test'] : [])
 
 qos_test_ss = ss.source_set()

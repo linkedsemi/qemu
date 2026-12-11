@@ -78,8 +78,8 @@ undocumented; you can get a complete list by running
    system/riscv/cmu910*.md is not built by Sphinx.  Building them would
    need myst-parser (and sphinxcontrib-mermaid for the state diagrams).
    Sources: docs/system/riscv/cmu910.md (machine) plus cmu910-rtc.md,
-   cmu910-wdt.md, cmu910-fanpwm.md, cmu910-fantach.md, cmu910-usb.md and
-   cmu910-vusb.md (per device).
+   cmu910-wdt.md, cmu910-fanpwm.md, cmu910-fantach.md, cmu910-usb.md,
+   cmu910-vusb.md and cmu910-sd.md (per device).
 
 RISC-V CPU firmware
 -------------------

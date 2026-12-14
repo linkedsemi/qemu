@@ -43,6 +43,7 @@
 #include "hw/misc/linkedsemi_fantach.h"
 #include "hw/usb/hcd-xhci-sysbus.h"
 #include "hw/usb/linkedsemi_vusb.h"
+#include "hw/gpio/linkedsemi_sgpio.h"
 #include "hw/sd/sdhci.h"
 #include "hw/sd/sd.h"
 #include "hw/dma/dma-hs.h"
@@ -74,6 +75,8 @@
 #define LINKEDSEMI_C_VUSB0_IRQ 179
 #define LINKEDSEMI_C_VUSB1_IRQ 178
 #define LINKEDSEMI_C_SD0_IRQ 56
+#define LINKEDSEMI_C_SGPIO_MST0_IRQ 7
+#define LINKEDSEMI_C_SGPIO_MST1_IRQ 6
 
 /*
  * The four USB controllers are Synopsys DWC_usb3 cores driven through QEMU's
@@ -375,6 +378,8 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_USB2_01]      = { 0x0094280000,    512 * KiB },
     [LINKEDSEMI_C_VUSB0]        = { 0x0096012000,    4 * KiB },
     [LINKEDSEMI_C_VUSB1]        = { 0x0096013000,    4 * KiB },
+    [LINKEDSEMI_C_SGPIO_MST0]   = { 0x004200C000,    4 * KiB },
+    [LINKEDSEMI_C_SGPIO_MST1]   = { 0x004200D000,    4 * KiB },
 };
 
 /*
@@ -433,6 +438,23 @@ static const struct {
 } linkedsemi_c_vusbs[] = {
     { LINKEDSEMI_C_VUSB0, LINKEDSEMI_C_VUSB0_IRQ },
     { LINKEDSEMI_C_VUSB1, LINKEDSEMI_C_VUSB1_IRQ },
+};
+
+/*
+ * SGPIO masters modelled on this machine (UM V0.6 §3.42).
+ *
+ * Two identical instances, each driving 8 groups of 32 serial lanes (256 in +
+ * 256 out).  The block only shifts frames to/from external 74LV165/74LV595
+ * chains; hw/gpio/linkedsemi_sgpio.c models the register file and the pin
+ * state, not the shift timing.  The SGPIO Monitors at 0x4212_8000 /
+ * 0x4212_C000 (IRQ 8 / 174) are not modelled yet.
+ */
+static const struct {
+    int memmap_idx;
+    int irq;
+} linkedsemi_c_sgpios[] = {
+    { LINKEDSEMI_C_SGPIO_MST0, LINKEDSEMI_C_SGPIO_MST0_IRQ },
+    { LINKEDSEMI_C_SGPIO_MST1, LINKEDSEMI_C_SGPIO_MST1_IRQ },
 };
 
 static void create_fdt_root(void *fdt)
@@ -1043,6 +1065,31 @@ static void create_fdt_emmc(void *fdt, const struct MemMapEntry *mmap,
     g_free(nodename);
 }
 
+static void create_fdt_sgpio(void *fdt, const struct MemMapEntry *mmap,
+                             int memmap_idx, int irq, int id,
+                             uint32_t plic_phandle, uint32_t clk_phandle)
+{
+    const struct MemMapEntry *mm = &mmap[memmap_idx];
+    g_autofree char *nodename = g_strdup_printf("/soc/sgpio@%lx",
+                                                (long)mm->base);
+    g_autofree char *alias = g_strdup_printf("sgpio%d", id);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "linkedsemi,sgpiom");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mm->base), LOW_CELL(mm->base),
+                           HI_CELL(mm->size), LOW_CELL(mm->size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", irq, 4);
+    qemu_fdt_setprop_cell(fdt, nodename, "clocks", clk_phandle);
+    /* 8 groups x 32 lanes; the driver multiplies this by two for in + out */
+    qemu_fdt_setprop_cell(fdt, nodename, "ngpios", 256);
+    /* SGPIO frame clock, low enough for a long 74LV165/74LV595 chain */
+    qemu_fdt_setprop_cell(fdt, nodename, "bus-frequency", 1000000);
+    qemu_fdt_setprop_string(fdt, "/aliases", alias, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+}
+
 static void create_fdt_sd0(void *fdt, const struct MemMapEntry *mmap,
                            uint32_t plic_phandle, uint32_t clk_phandle)
 {
@@ -1168,6 +1215,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     MachineState *mc = MACHINE(s);
     uint32_t phandle = 1;
     uint32_t plic_phandle, core_clk_phandle, spi_clk_phandle;
+    uint32_t sgpio_clk_phandle;
     uint32_t ahb_dma_phandle;
     uint32_t *intc_phandles;
     g_autofree char *stdout_path = NULL;
@@ -1196,6 +1244,9 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     /* spi_clk is 50 MHz in ls2010-common.dtsi */
     spi_clk_phandle = create_fdt_fixed_clock(fdt, "/fixed-clock-spi",
                                              50000000, &phandle);
+  
+    sgpio_clk_phandle = create_fdt_fixed_clock(fdt, "/fixed-clock-sgpio",
+                                               37037000, &phandle);
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_gmacs); i++) {
         create_fdt_gmac(fdt, mmap, &linkedsemi_c_gmacs[i], s->gmacs[i],
                         plic_phandle, core_clk_phandle);
@@ -1224,6 +1275,11 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     }
     create_fdt_emmc(fdt, mmap, plic_phandle, core_clk_phandle);
     create_fdt_sd0(fdt, mmap, plic_phandle, core_clk_phandle);
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_sgpios); i++) {
+        create_fdt_sgpio(fdt, mmap, linkedsemi_c_sgpios[i].memmap_idx,
+                         linkedsemi_c_sgpios[i].irq, i, plic_phandle,
+                         sgpio_clk_phandle);
+    }
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_usbs); i++) {
         create_fdt_usb(fdt, mmap, linkedsemi_c_usbs[i].memmap_idx,
                        linkedsemi_c_usbs[i].irq, plic_phandle);
@@ -1644,6 +1700,13 @@ static void linkedsemi_c_init(MachineState *machine)
     linkedsemi_c_sd_create(linkedsemi_c_memmap[LINKEDSEMI_C_SD0].base,
                            linkedsemi_c_memmap[LINKEDSEMI_C_SD0].size,
                            irqs[LINKEDSEMI_C_SD0_IRQ]);
+
+    /* SGPIO masters: two instances, one interrupt each (PLIC 7 / 6) */
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_sgpios); i++) {
+        linkedsemi_sgpio_create(
+            linkedsemi_c_memmap[linkedsemi_c_sgpios[i].memmap_idx].base,
+            irqs[linkedsemi_c_sgpios[i].irq], i);
+    }
 
     /* Stub the SoC devices that are described by the DTS but not modelled */
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_unimplemented); i++) {

@@ -39,16 +39,21 @@ static char *find_device(QTestState *qts, const char *child_type, int id)
 {
     QDict *resp;
     QList *children;
+    QListEntry *entry;
     char *found = NULL;
-    size_t i;
 
     resp = qtest_qmp(qts,
         "{ 'execute': 'qom-list', 'arguments': { 'path': '/machine/unattached' } }");
     g_assert_nonnull(resp);
     children = qdict_get_qlist(resp, "return");
 
-    for (i = 0; i < qlist_size(children); i++) {
-        QDict *child = qobject_to(QDict, qlist_pop(children));
+    /*
+     * Walk the list without consuming it: qlist_pop() inside a loop bounded
+     * by qlist_size() visits only every other entry, and the QOM property
+     * order is a hash order that shifts whenever the machine gains a device.
+     */
+    QLIST_FOREACH_ENTRY(children, entry) {
+        QDict *child = qobject_to(QDict, qlist_entry_obj(entry));
         const char *name = qdict_get_str(child, "name");
         const char *type = qdict_get_try_str(child, "type");
         g_autofree char *cand = NULL;

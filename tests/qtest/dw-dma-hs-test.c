@@ -77,18 +77,18 @@ static char *find_dma_device(QTestState *qts)
 {
     QDict *resp;
     QList *children;
+    QListEntry *entry;
     char *found = NULL;
-    size_t i, n;
 
     resp = qtest_qmp(qts,
         "{ 'execute': 'qom-list', 'arguments': { 'path': '/machine/unattached' } }");
     g_assert_nonnull(resp);
     /* qom-list returns the property list directly in "return" */
     children = qdict_get_qlist(resp, "return");
-    n = qlist_size(children);
 
-    for (i = 0; i < n; i++) {
-        QDict *child = qobject_to(QDict, qlist_pop(children));
+    /* Walk without consuming; see dwc-ssi-hs-test.c find_device() */
+    QLIST_FOREACH_ENTRY(children, entry) {
+        QDict *child = qobject_to(QDict, qlist_entry_obj(entry));
         const char *name = qdict_get_str(child, "name");
         const char *type = qdict_get_try_str(child, "type");
 
@@ -1133,17 +1133,17 @@ static char *find_axi_dma_device(QTestState *qts)
 {
     QDict *resp;
     QList *children;
+    QListEntry *entry;
     char *found = NULL;
-    size_t i, n;
 
     resp = qtest_qmp(qts,
         "{ 'execute': 'qom-list', 'arguments': { 'path': '/machine/unattached' } }");
     g_assert_nonnull(resp);
     children = qdict_get_qlist(resp, "return");
-    n = qlist_size(children);
 
-    for (i = 0; i < n; i++) {
-        QDict *child = qobject_to(QDict, qlist_pop(children));
+    /* Walk without consuming; see dwc-ssi-hs-test.c find_device() */
+    QLIST_FOREACH_ENTRY(children, entry) {
+        QDict *child = qobject_to(QDict, qlist_entry_obj(entry));
         const char *name = qdict_get_str(child, "name");
         const char *type = qdict_get_try_str(child, "type");
 

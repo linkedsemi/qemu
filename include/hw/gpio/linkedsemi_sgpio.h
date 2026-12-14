@@ -93,7 +93,15 @@ struct LinkedsemiSGPIOState {
 
     /* SoC instance number: 0 = SGPIO_MST0, 1 = SGPIO_MST1 */
     uint8_t      device_id;
+
+    /*
+     * Optional passive observer: the on-SoC SGPIO monitor that snoops this
+     * master's frames.  Set by the machine, not migrated.
+     */
+    struct LinkedsemiSGPIOMonitorState *monitor;
 };
+
+void linkedsemi_sgpio_set_monitor(DeviceState *dev, DeviceState *monitor);
 
 DeviceState *linkedsemi_sgpio_create(hwaddr addr, qemu_irq irq,
                                      unsigned device_id);

@@ -14,6 +14,7 @@
 #include "qapi/visitor.h"
 #include "migration/vmstate.h"
 #include "hw/gpio/linkedsemi_sgpio.h"
+#include "hw/gpio/linkedsemi_sgpio_monitor.h"
 #include "hw/irq.h"
 #include "hw/qdev-properties.h"
 
@@ -116,6 +117,10 @@ static void linkedsemi_sgpio_input_update(LinkedsemiSGPIOState *s, unsigned g,
     bool fire = false;
 
     s->in_data[g] = value;
+
+    if (s->monitor) {
+        linkedsemi_sgpio_monitor_observe_input(s->monitor, g, value);
+    }
 
     while (changes) {
         first1bit = ctz32(changes);
@@ -241,6 +246,9 @@ static void linkedsemi_sgpio_group_write(LinkedsemiSGPIOState *s,
     case LINKEDSEMI_R_SGPIO_DATA(0):
         s->out_data[g] = value;
         linkedsemi_sgpio_set_outputs(s, g, value);
+        if (s->monitor) {
+            linkedsemi_sgpio_monitor_observe_data(s->monitor, g, value);
+        }
         break;
     case LINKEDSEMI_R_SGPIO_INTR_EN(0):
         s->intr_en[g] = value;
@@ -488,4 +496,15 @@ DeviceState *linkedsemi_sgpio_create(hwaddr addr, qemu_irq irq,
     }
 
     return dev;
+}
+
+/*
+ * Wire the on-SoC monitor that snoops this master.  The master only pushes
+ * frame words to it, so there is no back pointer and no QOM reference cycle.
+ */
+void linkedsemi_sgpio_set_monitor(DeviceState *dev, DeviceState *monitor)
+{
+    LinkedsemiSGPIOState *s = LINKEDSEMI_SGPIO(dev);
+
+    s->monitor = monitor ? LINKEDSEMI_SGPIO_MONITOR(monitor) : NULL;
 }

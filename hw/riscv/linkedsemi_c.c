@@ -37,6 +37,7 @@
 #include "hw/ssi/dwc_ssi.h"
 #include "hw/i2c/linkedsemi_i2c.h"
 #include "hw/i3c/linkedsemi_i3c.h"
+#include "hw/gpio/linkedsemi_gpio.h"
 #include "hw/rtc/linkedsemi_rtc.h"
 #include "hw/watchdog/linkedsemi_wdt.h"
 #include "hw/misc/linkedsemi_fanpwm.h"
@@ -74,6 +75,8 @@
 #define LINKEDSEMI_C_VUSB0_IRQ 179
 #define LINKEDSEMI_C_VUSB1_IRQ 178
 #define LINKEDSEMI_C_SD0_IRQ 56
+#define LINKEDSEMI_C_GPIO0_EXT0_IRQ 140
+#define LINKEDSEMI_C_GPIO0_EXT1_IRQ 139
 
 /*
  * The four USB controllers are Synopsys DWC_usb3 cores driven through QEMU's
@@ -278,7 +281,6 @@ static const struct {
     { "ls2010.periph-sys",    0x96000000, 0x1000 },
     { "ls2010.pipe-sys",      0x90928000, 0x1000 },
     { "ls2010.aon-sys",       0xa0001000, 0x100 },
-    { "ls2010.gpio0",         0xa0003000, 0x1000 },
     { "ls2010.ddr-clk",       0xa4020000, 0x1000 },
     /* pcie0_ep windows from the board DTS */
     { "ls2010.pcie0-ep.dbi",  0x90000000, 0x100000 },
@@ -296,6 +298,7 @@ typedef struct RISCVLinkedsemiCState {
     /*< public >*/
     RISCVHartArrayState soc;
     DeviceState *gmacs[ARRAY_SIZE(linkedsemi_c_gmacs)];
+    DeviceState *gpio0;
     int fdt_size;
     /* Size of each eMMC boot partition, 0 when they are not emulated */
     uint64_t emmc_boot_partition_size;
@@ -367,6 +370,7 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
     [LINKEDSEMI_C_PWM]          = { 0x0042120000,    4 * KiB },
     [LINKEDSEMI_C_CAP]          = { 0x0042121000,    4 * KiB },
+    [LINKEDSEMI_C_GPIO0]        = { 0x00000000A0003000, 4 * KiB },
     [LINKEDSEMI_C_WDT0]         = { 0x0001301000,    4 * KiB },
     [LINKEDSEMI_C_WDT7]         = { 0x006050F000,    4 * KiB },
     [LINKEDSEMI_C_USB3_00]      = { 0x0094000000,    1 * MiB },
@@ -868,6 +872,35 @@ static void create_fdt_i3c(void *fdt, const struct MemMapEntry *mmap,
 }
 
 
+static void create_fdt_gpio(void *fdt, const struct MemMapEntry *mmap,
+                            uint32_t plic_phandle)
+{
+    const char *intr_names[] = { "intr0", "intr1" };
+    char *nodename = g_strdup_printf("/soc/gpio@%lx",
+                                     (long)mmap[LINKEDSEMI_C_GPIO0].base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible",
+                            "linkedsemi,ls2010-gpio");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[LINKEDSEMI_C_GPIO0].base),
+                           LOW_CELL(mmap[LINKEDSEMI_C_GPIO0].base),
+                           HI_CELL(mmap[LINKEDSEMI_C_GPIO0].size),
+                           LOW_CELL(mmap[LINKEDSEMI_C_GPIO0].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_GPIO0_EXT0_IRQ, 4,
+                           LINKEDSEMI_C_GPIO0_EXT1_IRQ, 4);
+    qemu_fdt_setprop_string_array(fdt, nodename, "interrupt-names",
+                                  (char **)intr_names, ARRAY_SIZE(intr_names));
+    qemu_fdt_setprop(fdt, nodename, "interrupt-controller", NULL, 0);
+    qemu_fdt_setprop_cell(fdt, nodename, "#interrupt-cells", 2);
+    qemu_fdt_setprop(fdt, nodename, "gpio-controller", NULL, 0);
+    qemu_fdt_setprop_cell(fdt, nodename, "#gpio-cells", 2);
+    qemu_fdt_setprop_cell(fdt, nodename, "ngpios", LS_GPIO_NUM_PADS);
+    g_free(nodename);
+}
+
 static void create_fdt_rtc(void *fdt, const struct MemMapEntry *mmap,
                            uint32_t plic_phandle)
 {
@@ -1215,6 +1248,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
         create_fdt_i3c(fdt, mmap, linkedsemi_c_i3cs[i].memmap_idx,
                        linkedsemi_c_i3cs[i].irq, i, plic_phandle);
     }
+    create_fdt_gpio(fdt, mmap, plic_phandle);
     create_fdt_rtc(fdt, mmap, plic_phandle);
     create_fdt_pwm(fdt, mmap, plic_phandle);
     create_fdt_cap(fdt, mmap, plic_phandle);
@@ -1608,6 +1642,12 @@ static void linkedsemi_c_init(MachineState *machine)
     /* Linkedsemi FAN_TACH ("cap"): 16 channels, one shared interrupt(PLIC 130) */
     linkedsemi_tach_create(linkedsemi_c_memmap[LINKEDSEMI_C_CAP].base,
                            irqs[LINKEDSEMI_C_CAP_IRQ]);
+
+    /* Linkedsemi GPIO controller at 0xA0003000, ext0/ext1 on PLIC 140/139 */
+    s->gpio0 = linkedsemi_gpio_create(
+        linkedsemi_c_memmap[LINKEDSEMI_C_GPIO0].base,
+        irqs[LINKEDSEMI_C_GPIO0_EXT0_IRQ],
+        irqs[LINKEDSEMI_C_GPIO0_EXT1_IRQ]);
 
     /* Linkedsemi WDT: WDT0 (cpu0_sys) and WDT7 (monitors the C908 core) */
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_wdts); i++) {

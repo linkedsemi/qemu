@@ -26,3 +26,6 @@ config PCF8574
 
 config LINKEDSEMI_SGPIO
     bool
+    
+config LINKEDSEMI_GPIO
+    bool

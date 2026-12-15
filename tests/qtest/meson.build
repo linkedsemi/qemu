@@ -256,6 +256,7 @@ qtests_riscv64 = \
   (config_all_devices.has_key('CONFIG_RISCV_LINKEDSEMI_C') ? ['linkedsemi-dwmac-test',
                                                               'dw-dma-hs-test',
                                                               'dwc-ssi-hs-test',
+                                                              'linkedsemi-gpio-test',
                                                               'linkedsemi-i2c-test',
                                                               'linkedsemi-i3c-test',
                                                               'linkedsemi-machine-test',

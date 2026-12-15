@@ -331,6 +331,14 @@ static void test_fdt(void)
     fdt_check_cells(fdt, "/soc/mmc@92000000", "interrupts",
                     (uint32_t[]){ 60, 4 }, 2);
 
+    /* GPIO controller: ext0/ext1 on 140/139, 254 pads */
+    fdt_check_string(fdt, "/soc/gpio@a0003000", "compatible",
+                     "linkedsemi,ls2010-gpio");
+    fdt_check_cells(fdt, "/soc/gpio@a0003000", "interrupts",
+                    (uint32_t[]){ 140, 4, 139, 4 }, 4);
+    fdt_check_cells(fdt, "/soc/gpio@a0003000", "ngpios",
+                    (uint32_t[]){ 254 }, 1);
+
     /* All 16 I2C controllers, as described by ls2010-common.dtsi */
     static const struct {
         const char *path;

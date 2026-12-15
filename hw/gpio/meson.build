@@ -23,3 +23,5 @@ system_ss.add(when: 'CONFIG_LINKEDSEMI_SGPIO', if_true: files(
     'linkedsemi_sgpio.c',
     'linkedsemi_sgpio_monitor.c'
 ))
+system_ss.add(when: 'CONFIG_LINKEDSEMI_GPIO',
+              if_true: files('linkedsemi_gpio.c'))

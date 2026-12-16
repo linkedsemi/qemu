@@ -242,3 +242,6 @@ config LINKEDSEMI_PWM
 
 config LINKEDSEMI_TACH
     bool
+
+config LINKEDSEMI_TRNG
+    bool

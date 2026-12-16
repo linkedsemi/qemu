@@ -357,3 +357,9 @@ linkedsemi_pwm_write(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " va
 # linkedsemi_fantach.c
 linkedsemi_tach_read(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
 linkedsemi_tach_write(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
+
+# linkedsemi_trng.c
+linkedsemi_trng_read(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
+linkedsemi_trng_write(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
+linkedsemi_trng_cmd(uint8_t cmd) "cmd 0x%02" PRIx8
+linkedsemi_trng_done(uint8_t cmd, uint32_t phase, uint32_t istat, uint32_t alarms) "cmd 0x%02" PRIx8 " phase %u" " istat 0x%08" PRIx32 " alarms 0x%08" PRIx32

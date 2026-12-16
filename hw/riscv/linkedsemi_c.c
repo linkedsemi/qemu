@@ -43,6 +43,7 @@
 #include "hw/watchdog/linkedsemi_wdt.h"
 #include "hw/misc/linkedsemi_fanpwm.h"
 #include "hw/misc/linkedsemi_fantach.h"
+#include "hw/misc/linkedsemi_trng.h"
 #include "hw/usb/hcd-xhci-sysbus.h"
 #include "hw/usb/linkedsemi_vusb.h"
 #include "hw/gpio/linkedsemi_sgpio.h"
@@ -82,6 +83,7 @@
 #define LINKEDSEMI_C_VUSB0_IRQ 179
 #define LINKEDSEMI_C_VUSB1_IRQ 178
 #define LINKEDSEMI_C_SD0_IRQ 56
+#define LINKEDSEMI_C_TRNG_IRQ 142
 #define LINKEDSEMI_C_SGPIO_MST0_IRQ 7
 #define LINKEDSEMI_C_SGPIO_MST1_IRQ 6
 #define LINKEDSEMI_C_SGPIO_MON0_IRQ 8
@@ -282,7 +284,6 @@ static const struct {
     { "ls2010.peci0",         0x0001302000, 0x1000 },
     { "ls2010.peci1",         0x000130e000, 0x1000 },
     { "ls2010.otp",           0x01116000, 0x2000 },
-    { "ls2010.trng0",         0x41112000, 0x1000 },
     { "ls2010.ltpi0",         0x42106000, 0x1000 },
     { "ls2010.ltpi1",         0x42107000, 0x1000 },
     { "ls2010.cpu1-sys",      0x60500000, 0x1000 },
@@ -392,6 +393,7 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_VUSB1]        = { 0x0096013000,    4 * KiB },
     [LINKEDSEMI_C_SGPIO_MST0]   = { 0x004200C000,    4 * KiB },
     [LINKEDSEMI_C_SGPIO_MST1]   = { 0x004200D000,    4 * KiB },
+    [LINKEDSEMI_C_TRNG]         = { 0x0001112000,    4 * KiB },
     [LINKEDSEMI_C_SGPIO_MON0]   = { 0x0042128000,    4 * KiB },
     [LINKEDSEMI_C_SGPIO_MON1]   = { 0x004212C000,    4 * KiB },
 };
@@ -1202,6 +1204,25 @@ static void create_fdt_sgpio_mon(void *fdt, const struct MemMapEntry *mmap,
     qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
 }
 
+static void create_fdt_trng(void *fdt, const struct MemMapEntry *mmap,
+                            uint32_t plic_phandle)
+{
+    const struct MemMapEntry *mm = &mmap[LINKEDSEMI_C_TRNG];
+    g_autofree char *nodename = g_strdup_printf("/soc/trng@%lx",
+                                                (long)mm->base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible",
+                            "linkedsemi,ls-dwtrng");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mm->base), LOW_CELL(mm->base),
+                           HI_CELL(mm->size), LOW_CELL(mm->size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_TRNG_IRQ, 4);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+}
+
 static void create_fdt_sd0(void *fdt, const struct MemMapEntry *mmap,
                            uint32_t plic_phandle, uint32_t clk_phandle)
 {
@@ -1401,6 +1422,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                              linkedsemi_c_sgpios[i].mon_irq, i, plic_phandle,
                              sgpio_clk_phandle);
     }
+    create_fdt_trng(fdt, mmap, plic_phandle);
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_usbs); i++) {
         create_fdt_usb(fdt, mmap, linkedsemi_c_usbs[i].memmap_idx,
                        linkedsemi_c_usbs[i].irq, plic_phandle);
@@ -1858,6 +1880,10 @@ static void linkedsemi_c_init(MachineState *machine)
             linkedsemi_sgpio_set_monitor(sgpio_mst[i], mon);
         }
     }
+
+    /* NIST TRNG: one instance, one interrupt (PLIC 142) */
+    linkedsemi_trng_create(linkedsemi_c_memmap[LINKEDSEMI_C_TRNG].base,
+                           irqs[LINKEDSEMI_C_TRNG_IRQ]);
 
     /* Stub the SoC devices that are described by the DTS but not modelled */
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_unimplemented); i++) {

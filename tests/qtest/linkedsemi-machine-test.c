@@ -339,6 +339,26 @@ static void test_fdt(void)
     fdt_check_cells(fdt, "/soc/gpio@a0003000", "ngpios",
                     (uint32_t[]){ 254 }, 1);
 
+    /* Three ADC controllers */
+    static const struct {
+        const char *path;
+        uint32_t irq;
+    } adcs[] = {
+        { "/soc/adc@6050b000", 141 },
+        { "/soc/adc@6050c000", 168 },
+        { "/soc/adc@6050d000", 182 },
+    };
+    for (int i = 0; i < ARRAY_SIZE(adcs); i++) {
+        fdt_check_string(fdt, adcs[i].path, "compatible",
+                         "linkedsemi,ls2010-adc12b");
+        fdt_check_cells(fdt, adcs[i].path, "interrupts",
+                        (uint32_t[]){ adcs[i].irq, 4 }, 2);
+        fdt_check_cells(fdt, adcs[i].path, "#io-channel-cells",
+                        (uint32_t[]){ 1 }, 1);
+        fdt_check_cells(fdt, adcs[i].path, "linkedsemi,adc-clk-div",
+                        (uint32_t[]){ 36 }, 1);
+    }
+
     /* All 16 I2C controllers, as described by ls2010-common.dtsi */
     static const struct {
         const char *path;

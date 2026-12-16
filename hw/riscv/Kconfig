@@ -176,6 +176,7 @@ config RISCV_LINKEDSEMI_C
     select AT24C
     select CSKY_UART
     select DWC_SSI
+    select LINKEDSEMI_ADC
     select LINKEDSEMI_DWMAC
     select LINKEDSEMI_GPIO
     select LINKEDSEMI_I2C

@@ -37,6 +37,7 @@
 #include "hw/ssi/dwc_ssi.h"
 #include "hw/i2c/linkedsemi_i2c.h"
 #include "hw/i3c/linkedsemi_i3c.h"
+#include "hw/adc/linkedsemi_adc.h"
 #include "hw/gpio/linkedsemi_gpio.h"
 #include "hw/rtc/linkedsemi_rtc.h"
 #include "hw/watchdog/linkedsemi_wdt.h"
@@ -74,6 +75,10 @@
 #define LINKEDSEMI_C_USB3_01_IRQ 64
 #define LINKEDSEMI_C_PWM_IRQ 129
 #define LINKEDSEMI_C_CAP_IRQ 130
+/* C908 PLIC interrupt numbers. */
+#define LINKEDSEMI_C_ADC0_IRQ 141
+#define LINKEDSEMI_C_ADC1_IRQ 168
+#define LINKEDSEMI_C_ADC2_IRQ 182
 #define LINKEDSEMI_C_VUSB0_IRQ 179
 #define LINKEDSEMI_C_VUSB1_IRQ 178
 #define LINKEDSEMI_C_SD0_IRQ 56
@@ -281,9 +286,6 @@ static const struct {
     { "ls2010.ltpi0",         0x42106000, 0x1000 },
     { "ls2010.ltpi1",         0x42107000, 0x1000 },
     { "ls2010.cpu1-sys",      0x60500000, 0x1000 },
-    { "ls2010.adc0",          0x6050b000, 0x100 },
-    { "ls2010.adc1",          0x6050c000, 0x100 },
-    { "ls2010.adc2",          0x6050d000, 0x100 },
     { "ls2010.periph-sys",    0x96000000, 0x1000 },
     { "ls2010.pipe-sys",      0x90928000, 0x1000 },
     { "ls2010.aon-sys",       0xa0001000, 0x100 },
@@ -376,6 +378,9 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_RTC]          = { 0x0042126000,    4 * KiB },
     [LINKEDSEMI_C_PWM]          = { 0x0042120000,    4 * KiB },
     [LINKEDSEMI_C_CAP]          = { 0x0042121000,    4 * KiB },
+    [LINKEDSEMI_C_ADC0]         = { 0x006050B000,    256 },
+    [LINKEDSEMI_C_ADC1]         = { 0x006050C000,    256 },
+    [LINKEDSEMI_C_ADC2]         = { 0x006050D000,    256 },
     [LINKEDSEMI_C_GPIO0]        = { 0x00000000A0003000, 4 * KiB },
     [LINKEDSEMI_C_WDT0]         = { 0x0001301000,    4 * KiB },
     [LINKEDSEMI_C_WDT7]         = { 0x006050F000,    4 * KiB },
@@ -473,6 +478,16 @@ static const struct {
       LINKEDSEMI_C_SGPIO_MON0, LINKEDSEMI_C_SGPIO_MON0_IRQ },
     { LINKEDSEMI_C_SGPIO_MST1, LINKEDSEMI_C_SGPIO_MST1_IRQ,
       LINKEDSEMI_C_SGPIO_MON1, LINKEDSEMI_C_SGPIO_MON1_IRQ },
+};
+
+/* Three identical ADCv2 controllers, one PLIC line each. */
+static const struct {
+    int memmap_idx;
+    int irq;
+} linkedsemi_c_adcs[] = {
+    { LINKEDSEMI_C_ADC0, LINKEDSEMI_C_ADC0_IRQ },
+    { LINKEDSEMI_C_ADC1, LINKEDSEMI_C_ADC1_IRQ },
+    { LINKEDSEMI_C_ADC2, LINKEDSEMI_C_ADC2_IRQ },
 };
 
 static void create_fdt_root(void *fdt)
@@ -937,6 +952,30 @@ static void create_fdt_gpio(void *fdt, const struct MemMapEntry *mmap,
     g_free(nodename);
 }
 
+static void create_fdt_adc(void *fdt, const struct MemMapEntry *mmap,
+                           int memmap_idx, int irq, uint32_t plic_phandle)
+{
+    char *nodename = g_strdup_printf("/soc/adc@%lx",
+                                     (long)mmap[memmap_idx].base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible",
+                            "linkedsemi,ls2010-adc12b");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mmap[memmap_idx].base),
+                           LOW_CELL(mmap[memmap_idx].base),
+                           HI_CELL(mmap[memmap_idx].size),
+                           LOW_CELL(mmap[memmap_idx].size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    /* thead,c900-plic: #interrupt-cells = 2 (<source flags>), level-high */
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", irq, 4);
+    qemu_fdt_setprop_cell(fdt, nodename, "#io-channel-cells", 1);
+    qemu_fdt_setprop_cell(fdt, nodename, "linkedsemi,vref-mv", 2500);
+    qemu_fdt_setprop_cell(fdt, nodename, "linkedsemi,adc-clk-div", 36);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+    g_free(nodename);
+}
+
 static void create_fdt_rtc(void *fdt, const struct MemMapEntry *mmap,
                            uint32_t plic_phandle)
 {
@@ -1340,6 +1379,10 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                        linkedsemi_c_i3cs[i].irq, i, plic_phandle);
     }
     create_fdt_gpio(fdt, mmap, plic_phandle);
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_adcs); i++) {
+        create_fdt_adc(fdt, mmap, linkedsemi_c_adcs[i].memmap_idx,
+                       linkedsemi_c_adcs[i].irq, plic_phandle);
+    }
     create_fdt_rtc(fdt, mmap, plic_phandle);
     create_fdt_pwm(fdt, mmap, plic_phandle);
     create_fdt_cap(fdt, mmap, plic_phandle);
@@ -1742,6 +1785,13 @@ static void linkedsemi_c_init(MachineState *machine)
     /* Linkedsemi FAN_TACH ("cap"): 16 channels, one shared interrupt(PLIC 130) */
     linkedsemi_tach_create(linkedsemi_c_memmap[LINKEDSEMI_C_CAP].base,
                            irqs[LINKEDSEMI_C_CAP_IRQ]);
+
+    /* Linkedsemi ADC0/1/2 at 0x6050B000/0x6050C000/0x6050D000 */
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_adcs); i++) {
+        linkedsemi_adc_create(
+            linkedsemi_c_memmap[linkedsemi_c_adcs[i].memmap_idx].base,
+            irqs[linkedsemi_c_adcs[i].irq]);
+    }
 
     /* Linkedsemi GPIO controller at 0xA0003000, ext0/ext1 on PLIC 140/139 */
     s->gpio0 = linkedsemi_gpio_create(

@@ -44,6 +44,7 @@
 #include "hw/misc/linkedsemi_fanpwm.h"
 #include "hw/misc/linkedsemi_fantach.h"
 #include "hw/misc/linkedsemi_trng.h"
+#include "hw/misc/linkedsemi_otbn.h"
 #include "hw/usb/hcd-xhci-sysbus.h"
 #include "hw/usb/linkedsemi_vusb.h"
 #include "hw/gpio/linkedsemi_sgpio.h"
@@ -84,6 +85,7 @@
 #define LINKEDSEMI_C_VUSB1_IRQ 178
 #define LINKEDSEMI_C_SD0_IRQ 56
 #define LINKEDSEMI_C_TRNG_IRQ 142
+#define LINKEDSEMI_C_OTBN_IRQ 138
 #define LINKEDSEMI_C_SGPIO_MST0_IRQ 7
 #define LINKEDSEMI_C_SGPIO_MST1_IRQ 6
 #define LINKEDSEMI_C_SGPIO_MON0_IRQ 8
@@ -331,7 +333,13 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_SD0]          = { 0x0001204000,    16 * KiB },
     [LINKEDSEMI_C_AXI_DMA]      = { 0x0065100000,    16 * KiB },
     /*
+     * cpu0_sys is not modelled either, but it is where the OTBN driver reads
+     * its clock gates and the EDN/OTP seed handshake, so its base has to be
+     * published in the device tree ("linkedsemi,sysc-base").  Keep the entry
+     * so the device tree node and the stubbed window cannot disagree.
+     */
     [LINKEDSEMI_C_CPU0_SYSCON]  = { 0x0001300000,    4 * KiB },
+    /*
     [LINKEDSEMI_C_CPU1_SYSCON]  = { 0x0060500000,    4 * KiB },
     [LINKEDSEMI_C_PIPE_SYSCON]  = { 0x0090928000,    4 * KiB },
     [LINKEDSEMI_C_PCIE0_EP]     = { 0x0090000000,    4 * KiB },
@@ -393,6 +401,7 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_VUSB1]        = { 0x0096013000,    4 * KiB },
     [LINKEDSEMI_C_SGPIO_MST0]   = { 0x004200C000,    4 * KiB },
     [LINKEDSEMI_C_SGPIO_MST1]   = { 0x004200D000,    4 * KiB },
+    [LINKEDSEMI_C_OTBN]         = { 0x0001100000,   64 * KiB },
     [LINKEDSEMI_C_TRNG]         = { 0x0001112000,    4 * KiB },
     [LINKEDSEMI_C_SGPIO_MON0]   = { 0x0042128000,    4 * KiB },
     [LINKEDSEMI_C_SGPIO_MON1]   = { 0x004212C000,    4 * KiB },
@@ -1223,6 +1232,28 @@ static void create_fdt_trng(void *fdt, const struct MemMapEntry *mmap,
     qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
 }
 
+static void create_fdt_otbn(void *fdt, const struct MemMapEntry *mmap,
+                            uint32_t plic_phandle)
+{
+    const struct MemMapEntry *mm = &mmap[LINKEDSEMI_C_OTBN];
+    g_autofree char *nodename = g_strdup_printf("/soc/crypto@%lx",
+                                                (long)mm->base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string(fdt, nodename, "compatible", "linkedsemi,otbn");
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mm->base), LOW_CELL(mm->base),
+                           HI_CELL(mm->size), LOW_CELL(mm->size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts",
+                           LINKEDSEMI_C_OTBN_IRQ, 4);
+    qemu_fdt_setprop_string(fdt, nodename, "interrupt-names", "otbn");
+    /* cpu0_sys_cfg: the driver ioremaps it for the clock gates and EDN/OTP */
+    qemu_fdt_setprop_cell(fdt, nodename, "linkedsemi,sysc-base",
+                          (uint32_t)mmap[LINKEDSEMI_C_CPU0_SYSCON].base);
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+}
+
 static void create_fdt_sd0(void *fdt, const struct MemMapEntry *mmap,
                            uint32_t plic_phandle, uint32_t clk_phandle)
 {
@@ -1423,6 +1454,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
                              sgpio_clk_phandle);
     }
     create_fdt_trng(fdt, mmap, plic_phandle);
+    create_fdt_otbn(fdt, mmap, plic_phandle);
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_usbs); i++) {
         create_fdt_usb(fdt, mmap, linkedsemi_c_usbs[i].memmap_idx,
                        linkedsemi_c_usbs[i].irq, plic_phandle);
@@ -1884,6 +1916,10 @@ static void linkedsemi_c_init(MachineState *machine)
     /* NIST TRNG: one instance, one interrupt (PLIC 142) */
     linkedsemi_trng_create(linkedsemi_c_memmap[LINKEDSEMI_C_TRNG].base,
                            irqs[LINKEDSEMI_C_TRNG_IRQ]);
+
+    /* OTBN: one instance, done interrupt on PLIC 138 */
+    linkedsemi_otbn_create(linkedsemi_c_memmap[LINKEDSEMI_C_OTBN].base,
+                           irqs[LINKEDSEMI_C_OTBN_IRQ]);
 
     /* Stub the SoC devices that are described by the DTS but not modelled */
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_unimplemented); i++) {

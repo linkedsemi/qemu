@@ -245,3 +245,6 @@ config LINKEDSEMI_TACH
 
 config LINKEDSEMI_TRNG
     bool
+
+config LINKEDSEMI_OTBN
+    bool

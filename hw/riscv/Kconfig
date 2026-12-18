@@ -181,6 +181,7 @@ config RISCV_LINKEDSEMI_C
     select LINKEDSEMI_GPIO
     select LINKEDSEMI_I2C
     select LINKEDSEMI_I3C
+    select LINKEDSEMI_JTAGM
     select I3C_DEVICES
     select OR_IRQ
     select RISCV_ACLINT

@@ -38,6 +38,8 @@
 #include "hw/i2c/linkedsemi_i2c.h"
 #include "hw/i3c/linkedsemi_i3c.h"
 #include "hw/adc/linkedsemi_adc.h"
+#include "hw/misc/linkedsemi_jtagm.h"
+#include "hw/misc/jtag_tap.h"
 #include "hw/gpio/linkedsemi_gpio.h"
 #include "hw/rtc/linkedsemi_rtc.h"
 #include "hw/watchdog/linkedsemi_wdt.h"
@@ -81,6 +83,8 @@
 #define LINKEDSEMI_C_ADC0_IRQ 141
 #define LINKEDSEMI_C_ADC1_IRQ 168
 #define LINKEDSEMI_C_ADC2_IRQ 182
+#define LINKEDSEMI_C_JTAGM0_IRQ 132
+#define LINKEDSEMI_C_JTAGM1_IRQ 131
 #define LINKEDSEMI_C_VUSB0_IRQ 179
 #define LINKEDSEMI_C_VUSB1_IRQ 178
 #define LINKEDSEMI_C_SD0_IRQ 56
@@ -390,6 +394,8 @@ const MemMapEntry linkedsemi_c_memmap[] = {
     [LINKEDSEMI_C_ADC0]         = { 0x006050B000,    256 },
     [LINKEDSEMI_C_ADC1]         = { 0x006050C000,    256 },
     [LINKEDSEMI_C_ADC2]         = { 0x006050D000,    256 },
+    [LINKEDSEMI_C_JTAGM0]       = { 0x000130C000,    4 * KiB },
+    [LINKEDSEMI_C_JTAGM1]       = { 0x0042104000,    4 * KiB },
     [LINKEDSEMI_C_GPIO0]        = { 0x00000000A0003000, 4 * KiB },
     [LINKEDSEMI_C_WDT0]         = { 0x0001301000,    4 * KiB },
     [LINKEDSEMI_C_WDT7]         = { 0x006050F000,    4 * KiB },
@@ -499,6 +505,19 @@ static const struct {
     { LINKEDSEMI_C_ADC0, LINKEDSEMI_C_ADC0_IRQ },
     { LINKEDSEMI_C_ADC1, LINKEDSEMI_C_ADC1_IRQ },
     { LINKEDSEMI_C_ADC2, LINKEDSEMI_C_ADC2_IRQ },
+};
+
+/*
+ * Two JTAG master controllers (UM V0.5 chapter 3.23 and memory map):
+ * jtagm0 at 0x0130_C000 (c908 IRQ 132) and jtagm1 at 0x4210_4000
+ * (c908 IRQ 131).  Each master gets a private TAP peer.
+ */
+static const struct {
+    int memmap_idx;
+    int irq;
+} linkedsemi_c_jtagms[] = {
+    { LINKEDSEMI_C_JTAGM0, LINKEDSEMI_C_JTAGM0_IRQ },
+    { LINKEDSEMI_C_JTAGM1, LINKEDSEMI_C_JTAGM1_IRQ },
 };
 
 static void create_fdt_root(void *fdt)
@@ -987,6 +1006,34 @@ static void create_fdt_adc(void *fdt, const struct MemMapEntry *mmap,
     g_free(nodename);
 }
 
+static void create_fdt_jtagm(void *fdt, const struct MemMapEntry *mmap,
+                             int memmap_idx, int irq,
+                             uint32_t plic_phandle, uint32_t clk_phandle)
+{
+    /* Linux and Zephyr drivers match on the first and second entry. */
+    static const char * const jtagm_compat[] = {
+        "linkedsemi,ls-jtag-master",
+        "linkedsemi,ls-jtag",
+    };
+    const struct MemMapEntry *mm = &mmap[memmap_idx];
+    g_autofree char *nodename =
+        g_strdup_printf("/soc/jtagm@%lx", (long)mm->base);
+
+    qemu_fdt_add_subnode(fdt, nodename);
+    qemu_fdt_setprop_string_array(fdt, nodename, "compatible",
+                                  (char **)jtagm_compat,
+                                  ARRAY_SIZE(jtagm_compat));
+    qemu_fdt_setprop_cells(fdt, nodename, "reg",
+                           HI_CELL(mm->base), LOW_CELL(mm->base),
+                           HI_CELL(mm->size), LOW_CELL(mm->size));
+    qemu_fdt_setprop_cell(fdt, nodename, "interrupt-parent", plic_phandle);
+    qemu_fdt_setprop_cells(fdt, nodename, "interrupts", irq, 4);
+    qemu_fdt_setprop_cell(fdt, nodename, "clocks", clk_phandle);
+    qemu_fdt_setprop_string(fdt, nodename, "clock-names",
+                            "jtag-master-clk");
+    qemu_fdt_setprop_string(fdt, nodename, "status", "okay");
+}
+
 static void create_fdt_rtc(void *fdt, const struct MemMapEntry *mmap,
                            uint32_t plic_phandle)
 {
@@ -1380,6 +1427,7 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     uint32_t phandle = 1;
     uint32_t plic_phandle, core_clk_phandle, spi_clk_phandle;
     uint32_t sgpio_clk_phandle;
+    uint32_t jtagm_clk_phandle;
     uint32_t ahb_dma_phandle;
     uint32_t *intc_phandles;
     g_autofree char *stdout_path = NULL;
@@ -1411,6 +1459,8 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
   
     sgpio_clk_phandle = create_fdt_fixed_clock(fdt, "/fixed-clock-sgpio",
                                                37037000, &phandle);
+    jtagm_clk_phandle = create_fdt_fixed_clock(fdt, "/fixed-clock-jtagm",
+                                               37037000, &phandle);
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_gmacs); i++) {
         create_fdt_gmac(fdt, mmap, &linkedsemi_c_gmacs[i], s->gmacs[i],
                         plic_phandle, core_clk_phandle);
@@ -1434,6 +1484,11 @@ static void *create_fdt(RISCVLinkedsemiCState *s,
     for (i = 0; i < ARRAY_SIZE(linkedsemi_c_adcs); i++) {
         create_fdt_adc(fdt, mmap, linkedsemi_c_adcs[i].memmap_idx,
                        linkedsemi_c_adcs[i].irq, plic_phandle);
+    }
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_jtagms); i++) {
+        create_fdt_jtagm(fdt, mmap, linkedsemi_c_jtagms[i].memmap_idx,
+                         linkedsemi_c_jtagms[i].irq, plic_phandle,
+                         jtagm_clk_phandle);
     }
     create_fdt_rtc(fdt, mmap, plic_phandle);
     create_fdt_pwm(fdt, mmap, plic_phandle);
@@ -1559,6 +1614,24 @@ static void linkedsemi_c_sd_create(hwaddr base, hwaddr size, qemu_irq irq)
                             &error_fatal);
     qdev_realize_and_unref(card, qdev_get_child_bus(sdhci, "sd-bus"),
                            &error_fatal);
+}
+
+/*
+ * Create one JTAG master controller and its private TAP target peer.  The
+ * peer is parented to the machine and kept alive by the master's strong
+ * "target" link property.
+ */
+static void linkedsemi_c_jtagm_create(MachineState *machine, hwaddr base,
+                                      qemu_irq irq)
+{
+    DeviceState *tap = qdev_new(TYPE_JTAG_TAP);
+    g_autofree char *tap_name =
+        g_strdup_printf("jtagm-tap@%" HWADDR_PRIx, base);
+
+    object_property_add_child(OBJECT(machine), tap_name, OBJECT(tap));
+    qdev_realize(tap, NULL, &error_fatal);
+    linkedsemi_jtagm_create(base, irq, OBJECT(tap));
+    object_unref(OBJECT(tap));
 }
 
 /*
@@ -1845,6 +1918,14 @@ static void linkedsemi_c_init(MachineState *machine)
         linkedsemi_adc_create(
             linkedsemi_c_memmap[linkedsemi_c_adcs[i].memmap_idx].base,
             irqs[linkedsemi_c_adcs[i].irq]);
+    }
+
+    /* Linkedsemi JTAGM0/1 and their TAP peers */
+    for (i = 0; i < ARRAY_SIZE(linkedsemi_c_jtagms); i++) {
+        linkedsemi_c_jtagm_create(
+            machine,
+            linkedsemi_c_memmap[linkedsemi_c_jtagms[i].memmap_idx].base,
+            irqs[linkedsemi_c_jtagms[i].irq]);
     }
 
     /* Linkedsemi GPIO controller at 0xA0003000, ext0/ext1 on PLIC 140/139 */

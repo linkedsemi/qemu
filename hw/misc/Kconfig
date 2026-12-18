@@ -251,3 +251,7 @@ config LINKEDSEMI_OTBN
 
 config JTAG_TAP
     bool
+
+config LINKEDSEMI_JTAGM
+    bool
+    select JTAG_TAP

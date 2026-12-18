@@ -171,3 +171,4 @@ system_ss.add(when: 'CONFIG_LINKEDSEMI_PWM', if_true: files('linkedsemi_fanpwm.c
 system_ss.add(when: 'CONFIG_LINKEDSEMI_TACH', if_true: files('linkedsemi_fantach.c'))
 system_ss.add(when: 'CONFIG_LINKEDSEMI_TRNG', if_true: files('linkedsemi_trng.c'))
 system_ss.add(when: 'CONFIG_LINKEDSEMI_OTBN', if_true: files('linkedsemi_otbn.c'))
+system_ss.add(when: 'CONFIG_JTAG_TAP', if_true: files('jtag_tap.c'))

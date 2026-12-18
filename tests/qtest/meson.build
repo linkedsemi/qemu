@@ -260,6 +260,7 @@ qtests_riscv64 = \
                                                               'linkedsemi-gpio-test',
                                                               'linkedsemi-i2c-test',
                                                               'linkedsemi-i3c-test',
+                                                              'linkedsemi-jtagm-test',
                                                               'linkedsemi-machine-test',
                                                               'linkedsemi-sdhci-test',
                                                               'linkedsemi-sd-test',

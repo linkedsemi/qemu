@@ -359,6 +359,26 @@ static void test_fdt(void)
                         (uint32_t[]){ 36 }, 1);
     }
 
+    /* Two JTAG master controllers and the clock they request */
+    static const struct {
+        const char *path;
+        uint32_t irq;
+    } jtagms[] = {
+        { "/soc/jtagm@130c000", 132 },
+        { "/soc/jtagm@42104000", 131 },
+    };
+    for (int i = 0; i < ARRAY_SIZE(jtagms); i++) {
+        fdt_check_string_array_first(fdt, jtagms[i].path, "compatible",
+                                     "linkedsemi,ls-jtag-master");
+        fdt_check_cells(fdt, jtagms[i].path, "interrupts",
+                        (uint32_t[]){ jtagms[i].irq, 4 }, 2);
+        fdt_check_string(fdt, jtagms[i].path, "clock-names",
+                         "jtag-master-clk");
+    }
+    fdt_check_string(fdt, "/fixed-clock-jtagm", "compatible", "fixed-clock");
+    fdt_check_cells(fdt, "/fixed-clock-jtagm", "clock-frequency",
+                    (uint32_t[]){ 37037000 }, 1);
+
     /* All 16 I2C controllers, as described by ls2010-common.dtsi */
     static const struct {
         const char *path;

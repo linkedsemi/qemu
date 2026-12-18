@@ -363,3 +363,12 @@ linkedsemi_trng_read(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " va
 linkedsemi_trng_write(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
 linkedsemi_trng_cmd(uint8_t cmd) "cmd 0x%02" PRIx8
 linkedsemi_trng_done(uint8_t cmd, uint32_t phase, uint32_t istat, uint32_t alarms) "cmd 0x%02" PRIx8 " phase %u" " istat 0x%08" PRIx32 " alarms 0x%08" PRIx32
+
+# linkedsemi_jtagm.c
+linkedsemi_jtagm_read(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
+linkedsemi_jtagm_write(uint64_t offset, uint32_t value) "offset 0x%03" PRIx64 " value 0x%08" PRIx32
+linkedsemi_jtagm_transfer(uint32_t tms, uint32_t tdi, uint32_t dw, uint32_t tdo) "tms 0x%08" PRIx32 " tdi 0x%08" PRIx32 " dw %u tdo 0x%08" PRIx32
+
+# jtag_tap.c
+jtag_tap_clock(uint32_t state, uint32_t tms, uint32_t tdi, uint32_t tdo) "state %u tms %u tdi %u tdo %u"
+jtag_tap_trst(uint32_t asserted) "asserted %u"
